@@ -109,7 +109,8 @@ export function PuzzleWorkshop3D({
       canvas,
       antialias: true,
       alpha: true,
-      powerPreference: "high-performance"
+      powerPreference: "high-performance",
+      preserveDrawingBuffer: typeof navigator !== "undefined" && Boolean(navigator.webdriver)
     });
     const isSoftwareWebGL = isSoftwareWebGLRenderer(renderer);
     const initWidth = Math.max(canvas.parentElement?.clientWidth || canvas.clientWidth || 840, 320);

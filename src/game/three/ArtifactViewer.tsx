@@ -138,7 +138,12 @@ export const ArtifactViewer: React.FC<ArtifactViewerProps> = ({
     camera.position.set(0, 0.25, 6.2);
     camera.lookAt(0, -0.1, 0);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: true,
+      powerPreference: "high-performance",
+      preserveDrawingBuffer: typeof navigator !== "undefined" && Boolean(navigator.webdriver)
+    });
     const isSoftwareWebGL = isSoftwareWebGLRenderer(renderer);
     renderer.setSize(width, height);
     renderer.setPixelRatio(isSoftwareWebGL ? 1 : Math.min(window.devicePixelRatio, 2));

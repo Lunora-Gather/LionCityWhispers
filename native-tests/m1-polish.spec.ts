@@ -98,7 +98,7 @@ test.describe("M1-Polish Behavioral Verification", () => {
 
     await page.goto("/?mode=3d");
     const worldContainer = page.locator(".world-3d-fullscreen");
-    await expect(worldContainer).toBeVisible();
+    await expect(worldContainer).toBeVisible({ timeout: 30_000 });
     await page.waitForFunction(() => Boolean((window as any).__lcwWorld3D?.player));
 
     const touchControls = page.getByLabel("触控操作");

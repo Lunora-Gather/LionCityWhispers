@@ -12,7 +12,25 @@ type Rect = {
 };
 
 async function screenshotVisualStats(page: Page) {
-  const image = await page.locator("canvas").screenshot();
+  const dataUrl = await page.locator("canvas").evaluate((node) => {
+    if (!(node instanceof HTMLCanvasElement) || node.width === 0 || node.height === 0) {
+      return null;
+    }
+    const style = window.getComputedStyle(node);
+    if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) {
+      return null;
+    }
+    return node.toDataURL("image/png");
+  });
+  if (!dataUrl || !dataUrl.startsWith("data:image/png;base64,")) {
+    return {
+      colorfulRatio: 0,
+      luminanceSpread: 0,
+      nonTransparent: 0,
+      uniqueColors: 0
+    };
+  }
+  const image = Buffer.from(dataUrl.slice("data:image/png;base64,".length), "base64");
   const pixels = readPngPixels(image);
   const colors = new Set<string>();
   let nonTransparent = 0;
@@ -257,12 +275,18 @@ test("keeps key canvas scenes visually nonblank", async ({ page }) => {
     }
     await expect.poll(async () => {
       const stats = await screenshotVisualStats(page);
-      return Math.min(
-        stats.nonTransparent / 2000,
-        stats.uniqueColors / 24,
-        stats.luminanceSpread / 35,
-        stats.colorfulRatio / 0.02
-      );
-    }, { message: scene[1], timeout: 10_000 }).toBeGreaterThan(1);
+      return {
+        nonTransparentOk: stats.nonTransparent > 2000,
+        uniqueColorsOk: stats.uniqueColors > 24,
+        luminanceSpreadOk: stats.luminanceSpread > 35,
+        colorfulRatioOk: stats.colorfulRatio > 0.02,
+        stats
+      };
+    }, { message: scene[1], timeout: 10_000 }).toMatchObject({
+      nonTransparentOk: true,
+      uniqueColorsOk: true,
+      luminanceSpreadOk: true,
+      colorfulRatioOk: true
+    });
   }
 });

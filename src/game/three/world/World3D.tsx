@@ -857,7 +857,8 @@ export const World3D: React.FC<World3DProps> = ({
     const renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: typeof navigator === "undefined" || !navigator.webdriver,
-      powerPreference: "high-performance"
+      powerPreference: "high-performance",
+      preserveDrawingBuffer: typeof navigator !== "undefined" && Boolean(navigator.webdriver)
     });
     rendererRef.current = renderer;
     const isSoftwareWebGL = isSoftwareWebGLRenderer(renderer);

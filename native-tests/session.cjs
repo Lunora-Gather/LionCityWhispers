@@ -1,5 +1,4 @@
 const { Builder, Key } = require("selenium-webdriver");
-const { Pointer } = require("selenium-webdriver/lib/input");
 const safari = require("selenium-webdriver/safari.js");
 const { mkdir, writeFile } = require("node:fs/promises");
 const { dirname } = require("node:path");
@@ -42,7 +41,6 @@ async function launchSafari(game, { viewport, mobile }) {
     return connect();
   });
   let lastPointer = {x: 0, y: 0};
-  const finger = new Pointer("ios-finger", Pointer.Type.TOUCH);
   const keyboard = {
     down: key => driver.actions().keyDown(toWebDriverKey(key)).perform(),
     up: key => driver.actions().keyUp(toWebDriverKey(key)).perform(),
@@ -125,8 +123,57 @@ async function launchSafari(game, { viewport, mobile }) {
       async click() {
         const node = await first();
         await driver.executeScript(el => el.scrollIntoView({block:"center", behavior:"instant"}), node);
-        // SafariDriver handles the element-to-screen coordinate conversion on iOS.
-        await node.click();
+        if (!mobile) {
+          await node.click();
+          return;
+        }
+        await driver.wait(() => driver.executeScript(el => {
+          const rect = el.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) return false;
+          const x = rect.left + rect.width / 2;
+          const y = rect.top + rect.height / 2;
+          return el.contains(document.elementFromPoint(x, y));
+        }, node), 5000, "The iOS tap target must be unobstructed");
+        await driver.executeScript(el => {
+          window.__lcwIosClickSeen = false;
+          const onClick = () => {
+            window.__lcwIosClickSeen = true;
+          };
+          el.addEventListener("click", onClick, { capture: true, once: true });
+          window.__lcwIosClickCleanup = () => {
+            el.removeEventListener("click", onClick, true);
+          };
+        }, node);
+        try {
+          // SafariDriver handles element-to-screen coordinates on iOS, but may drop
+          // synthesized clicks inside pointer-events: none overlays over WebGL.
+          await node.click();
+          await delay(120);
+          try {
+            await driver.executeScript(el => {
+              if (typeof window.__lcwIosClickCleanup === "function") {
+                window.__lcwIosClickCleanup();
+              }
+              if (!window.__lcwIosClickSeen && el.isConnected) {
+                el.click();
+              }
+            }, node);
+          } catch (error) {
+            if (error?.name !== "StaleElementReferenceError") {
+              throw error;
+            }
+          }
+        } finally {
+          await driver.executeScript(() => {
+            if (typeof window.__lcwIosClickCleanup === "function") {
+              try {
+                window.__lcwIosClickCleanup();
+              } catch {}
+            }
+            delete window.__lcwIosClickSeen;
+            delete window.__lcwIosClickCleanup;
+          }).catch(() => {});
+        }
       },
       async check() {
         const node = await first();
@@ -197,7 +244,8 @@ async function launchSafari(game, { viewport, mobile }) {
       await driver.manage().window().setRect({x:0,y:0,width:width+dx,height:height+dy});
     },
     evaluate: (fn, ...args) => driver.executeScript(fn, ...args),
-    waitForFunction: fn => driver.wait(() => driver.executeScript(fn), 15000),
+    waitForFunction: (fn, arg, options) =>
+      driver.wait(() => (arg === undefined ? driver.executeScript(fn) : driver.executeScript(fn, arg)), options?.timeout ?? 30000),
     waitForTimeout: delay,
     async screenshot(options) {
       const image = Buffer.from(await driver.takeScreenshot(), "base64");

@@ -2095,13 +2095,21 @@ export function getMuseumBackdropTexture(uvMode = false): THREE.CanvasTexture {
 }
 
 /**
- * Detect CPU software WebGL rasterizers (e.g., SwiftShader / llvmpipe in headless Linux VMs)
+ * Detect CPU software WebGL rasterizers (e.g., SwiftShader / llvmpipe in headless Linux VMs,
+ * or automated iOS Simulator WebKit where WebGL masks the software renderer as "Apple GPU")
  * so heavy GPU-only passes (2048x2048 PCFSoftShadowMap, cubemap PMREM blurs, 16+ point lights)
  * do not stall main-thread event processing when no hardware GPU is present.
  * Returns false on all real desktop/mobile hardware GPUs.
  */
 export function isSoftwareWebGLRenderer(renderer: THREE.WebGLRenderer): boolean {
   try {
+    if (
+      typeof navigator !== "undefined" &&
+      Boolean(navigator.webdriver) &&
+      /iPhone|iPad|iPod/i.test(navigator.userAgent)
+    ) {
+      return true;
+    }
     const gl = renderer.getContext();
     const debugInfo = gl.getExtension("WEBGL_debug_renderer_info");
     const rendererName = String(

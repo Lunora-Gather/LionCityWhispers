@@ -1528,7 +1528,12 @@ a:focus-visible,
   color: var(--paper);
   box-shadow: 0 12px 26px rgba(0, 0, 0, 0.42), var(--edge-light);
   pointer-events: auto;
+  touch-action: manipulation;
   cursor: pointer;
+}
+
+.touch-action svg {
+  pointer-events: none;
 }
 
 .rhythm-controls {
@@ -1555,6 +1560,7 @@ a:focus-visible,
   letter-spacing: 0.05em;
   box-shadow: 0 12px 26px rgba(0, 0, 0, 0.42), var(--edge-light);
   pointer-events: auto;
+  touch-action: manipulation;
   cursor: pointer;
 }
 
