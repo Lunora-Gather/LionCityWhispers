@@ -14,6 +14,7 @@ interface PuzzleWorkshop3DProps {
   locale: "zh" | "en";
   easyMode?: boolean;
   onClose: () => void;
+  onOpen2D: () => void;
   onSolve: (puzzleType: Puzzle3DType) => void;
 }
 
@@ -22,10 +23,13 @@ export function PuzzleWorkshop3D({
   locale,
   easyMode = true,
   onClose,
+  onOpen2D,
   onSolve
 }: PuzzleWorkshop3DProps) {
   const isZh = locale === "zh";
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  const [graphicsUnavailable, setGraphicsUnavailable] = useState(false);
 
   // Puzzle workshop instances
   const megalithRef = useRef<MegalithWorkshopHandle | null>(null);
@@ -105,13 +109,21 @@ export function PuzzleWorkshop3D({
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    const renderer = new THREE.WebGLRenderer({
-      canvas,
-      antialias: true,
-      alpha: true,
-      powerPreference: "high-performance",
-      preserveDrawingBuffer: typeof navigator !== "undefined" && Boolean(navigator.webdriver)
-    });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        canvas,
+        antialias: true,
+        alpha: true,
+        powerPreference: "high-performance",
+        preserveDrawingBuffer: typeof navigator !== "undefined" && Boolean(navigator.webdriver)
+      });
+    } catch {
+      setGraphicsUnavailable(true);
+      return;
+    }
+    const lost = () => setGraphicsUnavailable(true);
+    canvas.addEventListener("webglcontextlost", lost);
     const isSoftwareWebGL = isSoftwareWebGLRenderer(renderer);
     const initWidth = Math.max(1, canvas.clientWidth);
     const initHeight = Math.max(1, canvas.clientHeight);
@@ -363,9 +375,11 @@ export function PuzzleWorkshop3D({
       cryptexRef.current?.dispose();
       astrolabeRef.current?.dispose();
       studioEnvRT?.dispose();
+      canvas.removeEventListener("webglcontextlost", lost);
       renderer.dispose();
+      if (!canvas.isConnected) renderer.forceContextLoss();
     };
-  }, [puzzleType]);
+  }, [puzzleType, graphicsUnavailable]);
 
   // Handle Controls for Megalith
   const megalithPieces = ["left", "center", "right"];
@@ -478,6 +492,7 @@ export function PuzzleWorkshop3D({
 
   // Keyboard shortcuts for smooth tactile puzzle solving
   useEffect(() => {
+    if (graphicsUnavailable) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (solved) {
         if (e.key === "Enter" || e.key === " ") {
@@ -538,6 +553,23 @@ export function PuzzleWorkshop3D({
     onSolve(puzzleType);
     onClose();
   };
+
+  if (graphicsUnavailable) {
+    return (
+      <div className="artifact-3d-overlay" role="dialog" aria-modal="true" aria-label={currentInfo.title}>
+        <section className="artifact-3d-modal">
+          <header className="artifact-3d-header">
+            <div className="header-titles">
+              <h2>{currentInfo.title}</h2>
+              <p>{isZh ? "三维画面暂时不可用，可以在二维工坊继续解谜。" : "3D graphics are unavailable. Continue this puzzle in 2D."}</p>
+              <button type="button" onClick={onOpen2D}>{isZh ? "进入二维工坊" : "Continue in 2D"}</button>
+            </div>
+            <button type="button" className="close-3d-btn" onClick={onClose} aria-label={isZh ? "关闭工坊" : "Close workshop"}><X size={18} /></button>
+          </header>
+        </section>
+      </div>
+    );
+  }
 
   return (
     <div className="artifact-3d-overlay" role="dialog" aria-modal="true" aria-label={currentInfo.title}>

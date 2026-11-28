@@ -18,6 +18,7 @@ export type World3DProps = {
   inventory?: Array<{ id: string; name?: string; detail?: string }>;
   flags?: Record<string, boolean>;
   modalOpen?: boolean;
+  coveredByViewer?: boolean;
   muted?: boolean;
   onClose: () => void;
   onOpenWorkshop?: (type: "jigsaw" | "runes" | "lock") => void;
@@ -419,6 +420,7 @@ export const World3D: React.FC<World3DProps> = ({
   inventory = [],
   flags,
   modalOpen = false,
+  coveredByViewer = false,
   muted = false,
   onClose,
   onOpenWorkshop,
@@ -551,6 +553,8 @@ export const World3D: React.FC<World3DProps> = ({
   isCloseUpRef.current = isCloseUp;
   const modalOpenRef = useRef(modalOpen);
   modalOpenRef.current = modalOpen;
+  const coveredRef = useRef(coveredByViewer);
+  coveredRef.current = coveredByViewer;
 
   useEffect(() => {
     if (modalOpen) {
@@ -1173,6 +1177,10 @@ export const World3D: React.FC<World3DProps> = ({
     const animate = () => {
       const delta = Math.min(clock.getDelta(), 0.1);
       const time = clock.getElapsedTime();
+      if (coveredRef.current) {
+        animFrameRef.current = requestAnimationFrame(animate);
+        return;
+      }
 
       // Keyboard & virtual touch input vector
       STATIC_INPUT.set(0, 0);
@@ -1336,6 +1344,7 @@ export const World3D: React.FC<World3DProps> = ({
       // A remount can reuse the canvas and its texture unpack flags.
       renderer.resetState();
       renderer.dispose();
+      if (!canvas.isConnected) renderer.forceContextLoss();
     };
   }, []);
 

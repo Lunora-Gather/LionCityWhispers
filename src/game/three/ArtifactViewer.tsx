@@ -370,6 +370,7 @@ export const ArtifactViewer: React.FC<ArtifactViewerProps> = ({
       for (const d of pedestalDisposables) d.dispose();
       studioEnvRT?.dispose();
       renderer.dispose();
+      renderer.forceContextLoss();
       if (container.contains(domElement)) {
         container.removeChild(domElement);
       }

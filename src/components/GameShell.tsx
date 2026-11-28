@@ -2118,6 +2118,7 @@ export function GameShell() {
             objective={hud.objective}
             inventory={hud.inventory}
             flags={hud.flags ?? gameState.flags}
+            coveredByViewer={workshop3DOpen || viewer3DOpen}
             modalOpen={workshop3DOpen || viewer3DOpen || codexOpen || settingsOpen || resetConfirm || importOpen}
             muted={hud.settings.muted}
             onClose={() => setWorld3DOpen(false)}
@@ -2170,6 +2171,12 @@ export function GameShell() {
             locale={hud.settings.locale}
             easyMode={hud.easyMode}
             onClose={() => setWorkshop3DOpen(false)}
+            onOpen2D={() => {
+              returnTo3DRef.current = world3DOpen ? "leaving" : false;
+              setWorkshop3DOpen(false);
+              setWorld3DOpen(false);
+              openChapter({ jigsaw: "JigsawPuzzle", runes: "RunesPuzzle", lock: "LockPuzzle" }[workshop3DPuzzleType]);
+            }}
             onSolve={handleSolvePuzzle3D}
           />
         )}

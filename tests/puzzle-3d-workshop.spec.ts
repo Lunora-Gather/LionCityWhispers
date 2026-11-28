@@ -72,3 +72,20 @@ test("opens and solves mechanical puzzles in 3D WebGL Workshop mode", async ({ p
   await closeAstrolabeBtn.click();
   await expect(astrolabeDialog).not.toBeVisible();
 });
+
+test("continues the current puzzle in 2D when the workshop cannot start WebGL", async ({ page }) => {
+  await page.goto("/?mode=2d");
+  await expect(page.getByLabel("进度").getByText("河岸")).toBeVisible();
+  await page.evaluate(() => {
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, type: string, ...args: unknown[]) {
+      if (this.classList.contains("viewer-3d-canvas") && type.startsWith("webgl")) return null;
+      return Reflect.apply(getContext, this, [type, ...args]);
+    } as typeof getContext;
+    window.dispatchEvent(new CustomEvent("lcw:open-3d-workshop", { detail: "runes" }));
+  });
+  const fallback = page.getByRole("dialog", { name: "青铜密码筒 · 3D工坊" });
+  await fallback.getByRole("button", { name: "进入二维工坊" }).click();
+  await expect(fallback).not.toBeVisible();
+  await expect(page.getByLabel("进度").getByText("符文")).toBeVisible();
+});
