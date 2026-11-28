@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { createRepairSeam, createStoneFragment, getStoneTextures, stoneCenters, stoneDepths } from "../sandstone";
 import { getSoftParticleTexture } from "../world/World3DTextures";
 
 export type Megalith3DPiece = {
@@ -23,111 +24,6 @@ export type MegalithWorkshopHandle = {
   isComplete: () => boolean;
   dispose: () => void;
 };
-
-function createSandstoneTexture(): { diffuse: THREE.CanvasTexture; bump: THREE.CanvasTexture } {
-  const canvas = document.createElement("canvas");
-  canvas.width = 512;
-  canvas.height = 512;
-  const ctx = canvas.getContext("2d")!;
-
-  const grad = ctx.createLinearGradient(0, 0, 512, 512);
-  grad.addColorStop(0, "#9e6648");
-  grad.addColorStop(0.45, "#b07756");
-  grad.addColorStop(0.8, "#8b563c");
-  grad.addColorStop(1, "#9f694b");
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 512, 512);
-
-  // Sedimentary sandstone strata & mineral flecks
-  for (let band = -100; band < 600; band += 28) {
-    ctx.strokeStyle = band % 56 === 0 ? "rgba(218, 168, 124, 0.18)" : "rgba(68, 36, 22, 0.16)";
-    ctx.lineWidth = 7;
-    ctx.beginPath();
-    ctx.moveTo(0, band);
-    ctx.lineTo(512, band + 60);
-    ctx.stroke();
-  }
-
-  for (let i = 0; i < 2800; i++) {
-    const x = (i * 157.3) % 512;
-    const y = (i * 283.9) % 512;
-    const r = (i % 3) * 0.75 + 0.6;
-    const shade = 128 + (i % 70);
-    ctx.fillStyle =
-      i % 6 === 0
-        ? "rgba(242, 206, 160, 0.25)"
-        : `rgba(${shade}, ${Math.floor(shade * 0.66)}, ${Math.floor(shade * 0.46)}, 0.24)`;
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  const bumpCanvas = document.createElement("canvas");
-  bumpCanvas.width = 512;
-  bumpCanvas.height = 512;
-  const bctx = bumpCanvas.getContext("2d")!;
-  bctx.fillStyle = "#828282";
-  bctx.fillRect(0, 0, 512, 512);
-
-  // Carved horizontal Kawi paleographic script rows across the stele surface
-  for (let row = 38; row < 482; row += 30) {
-    ctx.strokeStyle = "rgba(62, 33, 20, 0.26)";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(20, row - 9);
-    ctx.lineTo(492, row - 9);
-    ctx.stroke();
-
-    for (let col = 26; col < 480; col += 24) {
-      const g = (row * 19 + col * 13) % 4;
-      ctx.strokeStyle = "rgba(240, 198, 150, 0.46)";
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(col + 8, row + 1.5, 6, 0.2, Math.PI * 1.3);
-      ctx.stroke();
-
-      ctx.strokeStyle = "rgba(54, 25, 14, 0.76)";
-      ctx.lineWidth = 2.4;
-      bctx.strokeStyle = "#1e1e1e";
-      bctx.lineWidth = 3.2;
-
-      for (const target of [ctx, bctx]) {
-        target.beginPath();
-        if (g === 0) {
-          target.arc(col + 7, row, 5.8, 0.1, Math.PI * 1.55);
-          target.moveTo(col + 13, row - 6);
-          target.lineTo(col + 13, row + 7);
-        } else if (g === 1) {
-          target.moveTo(col + 2, row + 6);
-          target.lineTo(col + 5, row - 6);
-          target.lineTo(col + 12, row - 6);
-          target.lineTo(col + 15, row + 6);
-        } else if (g === 2) {
-          target.moveTo(col + 2, row - 5);
-          target.lineTo(col + 15, row - 5);
-          target.moveTo(col + 8, row - 5);
-          target.lineTo(col + 6, row + 6);
-          target.lineTo(col + 13, row + 6);
-        } else {
-          target.arc(col + 8, row + 1, 5.2, Math.PI * 0.5, Math.PI * 2.1);
-        }
-        target.stroke();
-      }
-    }
-  }
-
-  const diffuse = new THREE.CanvasTexture(canvas);
-  diffuse.wrapS = THREE.RepeatWrapping;
-  diffuse.wrapT = THREE.RepeatWrapping;
-  diffuse.repeat.set(0.48, 0.48);
-
-  const bump = new THREE.CanvasTexture(bumpCanvas);
-  bump.wrapS = THREE.RepeatWrapping;
-  bump.wrapT = THREE.RepeatWrapping;
-  bump.repeat.set(0.48, 0.48);
-
-  return { diffuse, bump };
-}
 
 function createGlyphTabletTexture(label: string, tally: string, isFront: boolean): THREE.CanvasTexture {
   const canvas = document.createElement("canvas");
@@ -176,17 +72,9 @@ function createGlyphTabletTexture(label: string, tally: string, isFront: boolean
     ctx.fillText("REVERSE", 96, 158);
   }
 
-  return new THREE.CanvasTexture(canvas);
-}
-
-function createPolygonShape(points: Array<[number, number]>): THREE.Shape {
-  const shape = new THREE.Shape();
-  shape.moveTo(points[0][0], points[0][1]);
-  for (let i = 1; i < points.length; i++) {
-    shape.lineTo(points[i][0], points[i][1]);
-  }
-  shape.closePath();
-  return shape;
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
 }
 
 export function createMegalithWorkshop(onPieceSnapped?: (pieceId: string) => void): MegalithWorkshopHandle {
@@ -208,16 +96,15 @@ export function createMegalithWorkshop(onPieceSnapped?: (pieceId: string) => voi
     return t;
   };
 
-  const { diffuse: stoneTex, bump: stoneBump } = createSandstoneTexture();
-  trackTex(stoneTex);
-  trackTex(stoneBump);
+  const { diffuse: stoneTex, bump: stoneBump, sides } = getStoneTextures();
+  const fractureMat = trackMat(new THREE.MeshStandardMaterial({ map: sides, roughness: 0.96, color: 0xb9a189 }));
 
   const stoneMaterial = trackMat(
     new THREE.MeshStandardMaterial({
       map: stoneTex,
       bumpMap: stoneBump,
-      bumpScale: 0.055,
-      color: 0xdcb699,
+      bumpScale: 0.043,
+      color: 0xfff6e9,
       roughness: 0.76,
       metalness: 0.08
     })
@@ -311,72 +198,10 @@ export function createMegalithWorkshop(onPieceSnapped?: (pieceId: string) => voi
   frontPointer.position.set(0, -1.20, 0.58);
   root.add(frontPointer);
 
-  // 2. Three Interlocking Chiseled Sandstone Stele Slab Wedges ("力 · 石 · 潮")
-  // When placed at targetPos (-1.08, 0, +1.08), their adjacent jagged edges interlock cleanly along x ≈ ±0.54!
-  const configs: Array<{
-    id: string;
-    label: string;
-    tally: string;
-    targetPos: THREE.Vector3;
-    startPos: THREE.Vector3;
-    localPoly: Array<[number, number]>;
-    depth: number;
-  }> = [
-    {
-      id: "left",
-      label: "力",
-      tally: "I",
-      targetPos: new THREE.Vector3(-1.08, 0.04, 0),
-      startPos: new THREE.Vector3(-2.55, 0.04, 0.45),
-      localPoly: [
-        [-0.62, -1.22],
-        [0.51, -1.22],
-        [0.58, -0.42],
-        [0.46, 0.34],
-        [0.55, 1.06],
-        [-0.08, 0.92],
-        [-0.56, 0.44],
-        [-0.68, -0.38]
-      ],
-      depth: 0.52
-    },
-    {
-      id: "center",
-      label: "石",
-      tally: "II",
-      targetPos: new THREE.Vector3(0, 0.04, 0),
-      startPos: new THREE.Vector3(0, 0.12, 1.35),
-      localPoly: [
-        [-0.54, -1.22],
-        [0.54, -1.22],
-        [0.48, -0.36],
-        [0.56, 0.42],
-        [0.48, 1.08],
-        [0.0, 1.54],
-        [-0.49, 1.08],
-        [-0.59, 0.34],
-        [-0.47, -0.42]
-      ],
-      depth: 0.56
-    },
-    {
-      id: "right",
-      label: "潮",
-      tally: "III",
-      targetPos: new THREE.Vector3(1.08, 0.04, 0),
-      startPos: new THREE.Vector3(2.55, 0.04, 0.45),
-      localPoly: [
-        [-0.51, -1.22],
-        [0.62, -1.22],
-        [0.68, -0.36],
-        [0.54, 0.46],
-        [0.08, 0.94],
-        [-0.54, 1.08],
-        [-0.47, 0.42],
-        [-0.56, -0.36]
-      ],
-      depth: 0.52
-    }
+  const configs = [
+    { id: "left", label: "力", tally: "I", startPos: new THREE.Vector3(-2.55, 0.04, 0.45) },
+    { id: "center", label: "石", tally: "II", startPos: new THREE.Vector3(0, 0.12, 1.35) },
+    { id: "right", label: "潮", tally: "III", startPos: new THREE.Vector3(2.55, 0.04, 0.45) }
   ];
 
   const pieces: Megalith3DPiece[] = [];
@@ -395,40 +220,14 @@ export function createMegalithWorkshop(onPieceSnapped?: (pieceId: string) => voi
     const initRot = new THREE.Euler(0, initialAngles[i] ?? Math.PI / 3, 0);
     group.rotation.copy(initRot);
 
-    // Chiseled sandstone stele wedge (child index 0)
-    const slabShape = createPolygonShape(cfg.localPoly);
-    const slabGeo = trackGeo(
-      new THREE.ExtrudeGeometry(slabShape, {
-        depth: cfg.depth,
-        bevelEnabled: true,
-        bevelThickness: 0.055,
-        bevelSize: 0.045,
-        bevelSegments: 3,
-        curveSegments: 8
-      })
-    );
-    slabGeo.translate(0, 0, -cfg.depth * 0.5);
-
-    // Subtle hand-dressed rock-chisel undulation along fracture edges
-    const pos = slabGeo.attributes.position;
-    for (let v = 0; v < pos.count; v++) {
-      const vx = pos.getX(v);
-      const vy = pos.getY(v);
-      const vz = pos.getZ(v);
-      const edgeFactor = 1 - Math.min(1, Math.abs(vz) / (cfg.depth * 0.52)) * 0.78;
-      const chisel = Math.sin((vx + i * 1.7) * 8.5 + vy * 6.2) * 0.022 * edgeFactor;
-      pos.setXYZ(v, vx + chisel, vy + chisel * 0.6, vz + Math.cos(vx * 6.0 + vy * 5.5) * 0.01);
-    }
-    slabGeo.computeVertexNormals();
-
-    const slabMesh = new THREE.Mesh(slabGeo, stoneMaterial);
+    const slabMesh = new THREE.Mesh(trackGeo(createStoneFragment(i)), [stoneMaterial, fractureMat]);
     slabMesh.castShadow = true;
     slabMesh.receiveShadow = true;
     group.add(slabMesh);
 
     // Sunken Carved Seal Cartouche on Front (+Z) & Mason's Tally on Back (-Z) + Top +Z Compass Chevron (child index 1)
     const cartoucheGroup = new THREE.Group();
-    const frontFaceZ = cfg.depth * 0.5 + 0.052;
+    const frontFaceZ = stoneDepths[i] * 0.5 + 0.075;
 
     const frontFrame = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.68, 0.80, 0.036)), bronzeTrimMat);
     frontFrame.position.set(0, -0.04, frontFaceZ);
@@ -482,6 +281,7 @@ export function createMegalithWorkshop(onPieceSnapped?: (pieceId: string) => voi
     alignPin.position.set(0, -0.92, frontFaceZ + 0.03);
     cartoucheGroup.add(alignPin);
 
+    cartoucheGroup.scale.set(0.77, 0.77, 1);
     group.add(cartoucheGroup);
 
     // Ornate Concentric Turquoise Selection Halo Ring around base (child index 2)
@@ -506,67 +306,19 @@ export function createMegalithWorkshop(onPieceSnapped?: (pieceId: string) => voi
       label: cfg.label,
       mesh: group,
       basePosition: cfg.startPos.clone(),
-      targetPosition: cfg.targetPos.clone(),
+      targetPosition: new THREE.Vector3(stoneCenters[i], 0.04, 0),
       targetRotation: new THREE.Euler(0, 0, 0),
       currentRotation: initRot,
       isPlaced: false
     });
   }
 
-  // 3. Flush Surface-Routed 3D Golden Kintsugi Fracture Veins & Staples between Snapped Slabs
-  const stapleGeo = trackGeo(new THREE.BoxGeometry(0.20, 0.032, 0.028));
-  for (let s = 0; s < 2; s++) {
+  for (const fault of [0, 1]) {
     const seamGroup = new THREE.Group();
-    const sx = s === 0 ? -0.54 : 0.54;
-    const sign = s === 0 ? 1 : -1;
-
-    const frontPts = [
-      new THREE.Vector3(sx - 0.03 * sign, -1.16, 0.335),
-      new THREE.Vector3(sx + 0.04 * sign, -0.38, 0.345),
-      new THREE.Vector3(sx - 0.06 * sign, 0.38, 0.345),
-      new THREE.Vector3(sx + 0.02 * sign, 1.12, 0.33),
-      new THREE.Vector3(sx + 0.02 * sign, 1.16, 0.0)
-    ];
-    const backPts = [
-      new THREE.Vector3(sx - 0.03 * sign, -1.16, -0.335),
-      new THREE.Vector3(sx + 0.04 * sign, -0.38, -0.345),
-      new THREE.Vector3(sx - 0.06 * sign, 0.38, -0.345),
-      new THREE.Vector3(sx + 0.02 * sign, 1.12, -0.33)
-    ];
-
-    seamGroup.add(
-      new THREE.Mesh(
-        trackGeo(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(frontPts), 24, 0.032, 8, false)),
-        goldSeamMaterial
-      )
-    );
-    seamGroup.add(
-      new THREE.Mesh(
-        trackGeo(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(backPts), 20, 0.028, 8, false)),
-        goldSeamMaterial
-      )
-    );
-
-    // Lateral golden lacquer capillary vein + 2 hammered gold repair staples
-    const branchPts = [
-      new THREE.Vector3(sx - 0.04 * sign, 0.28, 0.345),
-      new THREE.Vector3(sx - 0.24 * sign, 0.48, 0.34),
-      new THREE.Vector3(sx - 0.38 * sign, 0.58, 0.325)
-    ];
-    seamGroup.add(
-      new THREE.Mesh(
-        trackGeo(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(branchPts), 12, 0.018, 6, false)),
-        goldSeamMaterial
-      )
-    );
-
-    for (const sy of [-0.46, 0.52]) {
-      const staple = new THREE.Mesh(stapleGeo, goldSeamMaterial);
-      staple.position.set(sx, sy, 0.35);
-      staple.rotation.z = sy > 0 ? 0.14 * sign : -0.14 * sign;
-      seamGroup.add(staple);
+    for (const back of [false, true]) {
+      seamGroup.add(new THREE.Mesh(trackGeo(createRepairSeam(fault, back)), goldSeamMaterial));
     }
-
+    seamGroup.position.y = 0.04;
     seamGroup.visible = false;
     root.add(seamGroup);
     kintsugiArcs.push(seamGroup);
@@ -664,11 +416,6 @@ export function createMegalithWorkshop(onPieceSnapped?: (pieceId: string) => voi
         if (pieces[1].isPlaced && pieces[2].isPlaced && kintsugiArcs[1]) {
           kintsugiArcs[1].visible = true;
         }
-        const placedCount = pieces.filter((p) => p.isPlaced).length;
-        if (placedCount >= 2 && !kintsugiArcs[0].visible && !kintsugiArcs[1].visible) {
-          kintsugiArcs[0].visible = true;
-        }
-
         if (onPieceSnapped) {
           onPieceSnapped(piece.id);
         }

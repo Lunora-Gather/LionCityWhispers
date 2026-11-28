@@ -1,7 +1,26 @@
+import { clothMaterial, cuffedSleeve, garmentPanel, shadedCloth } from "./garment";
+import { boatmanTrouserLeg, curatorWardrobe, dressBoatman } from "./npcClothing";
+import { createBanyanCrown, createCoconutCrown, coconutLeafMaterial } from "./heritageCanopies";
+import { RiverReflections } from "./riverReflections";
+import { createMooringLine, createTwakow, updateMooringLine } from "./twakow";
+import { lighterBerths, openWaterZ } from "./lighterBerths";
+import { floatLighter } from "./lighterBuoyancy";
+import { createHumanHand } from "./humanHand";
+import { createHumanPortrait } from "./humanPortrait";
+import { createCafeParasol, createClayTilePitch, createShopEntrance, createShopFrontWall, createShopRearWing } from "./quayCraft";
+import { rainTreeMaterials } from "./rainTree";
+import { createQuayWarehouses } from "./quayWarehouses";
+import { createCavenaghBridge } from "./cavenaghBridge";
+import { quay, riverCenterZ, siteCenterZ, siteDepth, treadHeight, visits, waterSteps } from "./riverfrontLayout";
 import * as THREE from "three";
+import { getSurfaceFinish } from "../surfaceFinish";
+import { batchArchitecture } from "./batchArchitecture";
+import { createRepairSeam, createStoneFragment, getStoneTextures, stoneCenters } from "../sandstone";
+import { createBougainvillea } from "./bougainvillea";
+import { createFountainStream, createMerlionHead, createMerlionScales, createWaveSeat, createTailScroll, waveMosaicTexture, merlionMount, merlionScale, fountainDepth, fountainHeight, fountainImpactZ } from "./merlion";
 import {
   getCobblestoneTexture,
-  getRoofTileTexture,
+  getArcadePaverTexture,
   getWoodPlankTexture,
   getMegalithRuneTexture,
   getBrassPlaqueTexture,
@@ -14,16 +33,14 @@ import {
   getWovenBambooTexture,
   getAshlarWallTexture,
   getColonialStuccoTexture,
+  getGalleryGlassTexture,
+  repeatMasonry,
   getSpiceSackTexture,
   getCofferedCeilingTexture,
   getWaterCausticsTexture,
-  getTwakowHullTexture,
-  getCargoCrateTexture,
-  getCanvasAwningTexture,
   getSoftParticleTexture,
   getMerlionScaleTexture,
   getBanyanBarkTexture,
-  getBanyanLeafTexture,
   getSkyDomeTexture
 } from "./World3DTextures";
 import { World3DLifeScenes } from "./World3DLifeScenes";
@@ -84,11 +101,11 @@ export interface LandmarkCueRecord {
 /**
  * Analytical Singapore River water wave elevation model.
  * Pure mathematical function derived from river plane geometry parameters:
- * u = x + 4.0, v = 2.5 - z, matching water mesh displacement.
+ * u = x + 4.0, v = riverCenterZ - z, matching water mesh displacement.
  */
 export function getRiverWaveElevation(x: number, z: number, time: number): number {
   const u = x + 4.0;
-  const v = 2.5 - z;
+  const v = riverCenterZ - z;
   return (
     0.2 +
     Math.sin(u * 0.35 + time * 2.2) * 0.08 +
@@ -129,6 +146,8 @@ export class UnifiedWindField {
 export class World3DEnvironment {
   public root = new THREE.Group();
   public landmarks: LandmarkTrigger[] = [];
+  private readonly rainLeafTime = { value: 0 };
+  private readonly rainTreeFinish = rainTreeMaterials(this.rainLeafTime);
   public walkableMeshes: THREE.Mesh[] = [];
   public lifeScenes!: World3DLifeScenes;
 
@@ -141,13 +160,16 @@ export class World3DEnvironment {
   private static readonly STATIC_WIND = new THREE.Vector3();
 
   // Animated elements
+  private megalithPieces: THREE.Mesh[] = [];
+  private repairedSeams = new THREE.Group();
   private waterMesh!: THREE.Mesh;
+  private waterReflections = new RiverReflections();
   private waterGeo!: THREE.PlaneGeometry;
   private waterBasePositions!: Float32Array;
   private lotusPads: THREE.Group[] = [];
+  private fountainFlow!: THREE.ShaderMaterial;
   private merlionWaterParticles!: THREE.Points;
   private merlionParticlePositions!: Float32Array;
-  private merlionParticleVelocities!: Float32Array;
   private merlionSplashRing!: THREE.Mesh;
   private merlionSprayMist!: THREE.Points;
   private merlionMistPositions!: Float32Array;
@@ -160,7 +182,6 @@ export class World3DEnvironment {
   private sunMotesPositions!: Float32Array;
   private spiritVortex!: THREE.Points;
   private harborGears: THREE.Mesh[] = [];
-  private stringLightGlows: THREE.Mesh[] = [];
   private curatorNPCGroup!: THREE.Group;
   private boatmanNPCGroup!: THREE.Group;
 
@@ -196,17 +217,16 @@ export class World3DEnvironment {
 
   // Micro-climate & wind swaying elements
   private banyanAerialRoots: THREE.Group[] = [];
-  private banyanCanopies: THREE.Mesh[] = [];
+  private banyanCanopies: THREE.Group[] = [];
+  private palmCanopies: THREE.LOD[] = [];
   private parasolCanopies: THREE.Mesh[] = [];
   private floweringBushes: THREE.Object3D[] = [];
   private portalChimes: Array<{ chime: THREE.Group; ribbon: THREE.Mesh; basePos: THREE.Vector3 }> = [];
   private shophouseLanternPivots: THREE.Group[] = [];
-  private bumboatBasePositions: Array<{ x: number; z: number; yaw: number }> = [];
 
   // Fine artisan physical detail extensions
   private mooringRopes: Array<{
-    line: THREE.Line;
-    positions: Float32Array;
+    line: THREE.Mesh;
     boatIdx: number;
     anchorWorld: THREE.Vector3;
     bittLocal: THREE.Vector3;
@@ -277,6 +297,7 @@ export class World3DEnvironment {
     this.buildBridge();
     this.buildColonialMuseum();
     this.buildShophouseRow();
+    this.root.add(createQuayWarehouses(this.rainTreeFinish));
     this.buildHarborTradeProps();
     this.buildBadangMegalith();
     this.buildAncientPlaqueAltar();
@@ -305,7 +326,7 @@ export class World3DEnvironment {
       dusk: getSkyDomeTexture("dusk"),
       night: getSkyDomeTexture("night")
     };
-    const skyGeo = new THREE.SphereGeometry(125, 32, 20);
+    const skyGeo = new THREE.SphereGeometry(270, 32, 20);
     const skyMat = new THREE.MeshBasicMaterial({
       map: this.skyTextures.dusk,
       side: THREE.BackSide,
@@ -335,33 +356,35 @@ export class World3DEnvironment {
     });
 
     // Lower tier pedestal
-    const lowerBase = new THREE.Mesh(new THREE.BoxGeometry(68, 1.8, 58), mahoganyMat);
-    lowerBase.position.y = -5.0;
+    const lowerBase = new THREE.Mesh(new THREE.BoxGeometry(quay.width + 6, 1.8, siteDepth + 6), mahoganyMat);
+    lowerBase.position.set(quay.centerX, -7.55, siteCenterZ);
     lowerBase.receiveShadow = true;
     terrainGroup.add(lowerBase);
 
     // Upper tier bevel pedestal
-    const upperBase = new THREE.Mesh(new THREE.BoxGeometry(64, 1.4, 54), mahoganyMat);
-    upperBase.position.y = -3.4;
+    const upperBase = new THREE.Mesh(new THREE.BoxGeometry(quay.width + 3, 1.4, siteDepth + 3), mahoganyMat);
+    upperBase.position.set(quay.centerX, -5.95, siteCenterZ);
     upperBase.receiveShadow = true;
     terrainGroup.add(upperBase);
 
     // Decorative brass molding band between tiers
-    const brassMolding = new THREE.Mesh(new THREE.BoxGeometry(64.6, 0.16, 54.6), brassTrimMat);
-    brassMolding.position.y = -2.7;
+    const brassMolding = new THREE.Mesh(new THREE.BoxGeometry(quay.width + 3.3, 0.16, siteDepth + 3.3), brassTrimMat);
+    brassMolding.position.set(quay.centerX, -5.25, siteCenterZ);
     terrainGroup.add(brassMolding);
 
     // 4 Antique brass corner bracket feet
     const footGeo = new THREE.BoxGeometry(2.4, 1.2, 2.4);
-    for (const [fx, fz] of [[-32, -27], [32, -27], [-32, 27], [32, 27]]) {
+    for (const corner of [-1, 1]) for (const end of [-1, 1]) {
+      const fx = quay.centerX + corner * (quay.width / 2 + 1);
+      const fz = siteCenterZ + end * (siteDepth / 2 + 1);
       const foot = new THREE.Mesh(footGeo, brassTrimMat);
-      foot.position.set(fx, -5.6, fz);
+      foot.position.set(fx, -8.15, fz);
       terrainGroup.add(foot);
     }
 
     // 1.2 Front Museum Commemorative Plaque (铭牌: SINGAPORE RIVER · 1819)
     const plaqueGroup = new THREE.Group();
-    plaqueGroup.position.set(0, -3.4, 27.1);
+    plaqueGroup.position.set(quay.centerX, -5.95, quay.southEdge + 1.6);
 
     const plaqueMat = new THREE.MeshStandardMaterial({
       map: getBrassPlaqueTexture(),
@@ -383,21 +406,21 @@ export class World3DEnvironment {
     // 1.3 Geological Strata Layers (Earth Crust Cutaway)
     // Reddish laterite bedrock (deep bottom layer)
     const bedrock = new THREE.Mesh(
-      new THREE.BoxGeometry(60, 1.8, 50),
+      new THREE.BoxGeometry(quay.width + 1, 1.8, siteDepth + 1),
       new THREE.MeshStandardMaterial({ color: 0x4a2419, roughness: 0.95 })
     );
-    bedrock.position.y = -2.2;
+    bedrock.position.set(quay.centerX, -4.75, siteCenterZ);
     terrainGroup.add(bedrock);
 
     // Dark organic river silt & gravel layer (sub-river underground stratum)
     const siltLayer = new THREE.Mesh(
-      new THREE.BoxGeometry(58, 0.8, 48),
+      new THREE.BoxGeometry(quay.width, 0.8, siteDepth),
       new THREE.MeshStandardMaterial({ color: 0x241d18, roughness: 0.98 })
     );
-    siltLayer.position.y = -0.9;
+    siltLayer.position.set(quay.centerX, -3.45, siteCenterZ);
     terrainGroup.add(siltLayer);
 
-    // River channel bed (underwater sand & fine river silt at Y = -0.45, giving crystal-clear depth)
+    // River channel bed below the loaded lighters
     const causticsTex = getWaterCausticsTexture();
     this.riverBedCausticsTexture = causticsTex;
     const riverBedMat = new THREE.MeshStandardMaterial({
@@ -405,9 +428,9 @@ export class World3DEnvironment {
       roughness: 0.85,
       map: causticsTex
     });
-    const riverBed = new THREE.Mesh(new THREE.PlaneGeometry(62, 16), riverBedMat);
+    const riverBed = new THREE.Mesh(new THREE.PlaneGeometry(quay.width, quay.southWater - quay.northWater), riverBedMat);
     riverBed.rotation.x = -Math.PI / 2;
-    riverBed.position.set(-4, -0.45, 2.5);
+    riverBed.position.set(quay.centerX, quay.bedY, riverCenterZ);
     riverBed.receiveShadow = false;
     terrainGroup.add(riverBed);
 
@@ -417,26 +440,31 @@ export class World3DEnvironment {
       const chunk = new THREE.Mesh(new THREE.DodecahedronGeometry(0.35 + Math.random() * 0.3), stoneChunkMat);
       const angle = (i / 14) * Math.PI * 2;
       const r = 26 + Math.random() * 2;
-      chunk.position.set(Math.cos(angle) * r, -1.8 + Math.random() * 1.2, Math.sin(angle) * (r * 0.85));
+      chunk.position.set(Math.cos(angle) * r, quay.bedY - 1.3 + Math.random() * 1.2, Math.sin(angle) * (r * 0.85));
       chunk.rotation.set(Math.random(), Math.random(), Math.random());
       terrainGroup.add(chunk);
     }
 
     // 1.4 North Bank Cobblestone Quay Promenade (Walkable)
-    const cobblestoneMat = new THREE.MeshStandardMaterial({
-      map: getCobblestoneTexture(),
-      roughness: 0.72,
-      metalness: 0.08
-    });
-    const northBank = new THREE.Mesh(new THREE.BoxGeometry(48, 1.2, 22), cobblestoneMat);
-    northBank.position.set(-6, 0.4, -12);
+    function makeBank(depth: number) {
+      // Each repeat contains seven stones across and nine courses along the quay.
+      const paving = repeatMasonry(getCobblestoneTexture(), quay.width / 3.85, depth / 2.52);
+      return new THREE.Mesh(
+        new THREE.BoxGeometry(quay.width, 1 - quay.bedY, depth),
+        new THREE.MeshStandardMaterial({
+          map: paving, bumpMap: paving, bumpScale: 0.015, roughness: 0.88, metalness: 0.03
+        })
+      );
+    }
+    const northBank = makeBank(quay.northWater - quay.northEdge);
+    northBank.position.set(quay.centerX, (1 + quay.bedY) / 2, (quay.northWater + quay.northEdge) / 2);
     northBank.receiveShadow = true;
     terrainGroup.add(northBank);
     this.walkableMeshes.push(northBank);
 
     // 1.5 South Bank Cobblestone Quay Promenade (Walkable)
-    const southBank = new THREE.Mesh(new THREE.BoxGeometry(44, 1.2, 18), cobblestoneMat);
-    southBank.position.set(-6, 0.4, 15);
+    const southBank = makeBank(quay.southEdge - quay.southWater);
+    southBank.position.set(quay.centerX, (1 + quay.bedY) / 2, (quay.southWater + quay.southEdge) / 2);
     southBank.receiveShadow = true;
     terrainGroup.add(southBank);
     this.walkableMeshes.push(southBank);
@@ -444,44 +472,103 @@ export class World3DEnvironment {
     // 1.6 Granite Curbing & River Retaining Quay Walls (条石砌筑驳岸与排水暗涵)
     const curbMat = new THREE.MeshStandardMaterial({ color: 0x948b78, roughness: 0.65 });
     const ashlarMat = new THREE.MeshStandardMaterial({
-      map: getAshlarWallTexture(),
+      map: repeatMasonry(getAshlarWallTexture(), quay.width / 4, 1),
       roughness: 0.76,
       metalness: 0.05
     });
     const ironSluiceMat = new THREE.MeshStandardMaterial({ color: 0x1a2120, roughness: 0.5, metalness: 0.85 });
     const timberRailMat = new THREE.MeshStandardMaterial({ color: 0x3d2b1d, roughness: 0.85 });
 
-    // North curb & ashlar retaining wall
-    const curbNorth = new THREE.Mesh(new THREE.BoxGeometry(48, 0.35, 0.7), curbMat);
-    curbNorth.position.set(-6, 1.1, -1.05);
-    terrainGroup.add(curbNorth);
-
-    const wallNorth = new THREE.Mesh(new THREE.BoxGeometry(48, 1.8, 0.8), ashlarMat);
-    wallNorth.position.set(-6, 0.1, -1.1);
-    wallNorth.receiveShadow = true;
-    terrainGroup.add(wallNorth);
+    // Overhanging capstones keep the curb face clear of the stone wall below.
+    const gapLeft = waterSteps.x - waterSteps.width / 2, gapRight = waterSteps.x + waterSteps.width / 2;
+    const northRuns = [[quay.centerX - quay.width / 2, gapLeft], [gapRight, quay.centerX + quay.width / 2]];
+    for (const [start, end] of northRuns) {
+      const width = end - start, x = (end + start) / 2;
+      const curb = new THREE.Mesh(new THREE.BoxGeometry(width, 0.35, 0.94), curbMat);
+      curb.position.set(x, 1.1, quay.northWater - 0.1);
+      const stone = ashlarMat.clone();
+      stone.map = repeatMasonry(getAshlarWallTexture(), width / 4, 1);
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(width, 1 - quay.bedY, 0.8), stone);
+      wall.position.set(x, (1 + quay.bedY) / 2, quay.northWater - 0.1);
+      wall.receiveShadow = true;
+      terrainGroup.add(curb, wall);
+    }
 
     // South curb & ashlar retaining wall
-    const curbSouth = new THREE.Mesh(new THREE.BoxGeometry(44, 0.35, 0.7), curbMat);
-    curbSouth.position.set(-6, 1.1, 6.05);
+    const curbSouth = new THREE.Mesh(new THREE.BoxGeometry(quay.width, 0.35, 0.94), curbMat);
+    curbSouth.position.set(quay.centerX, 1.1, quay.southWater + 0.1);
     terrainGroup.add(curbSouth);
 
-    const wallSouth = new THREE.Mesh(new THREE.BoxGeometry(44, 1.8, 0.8), ashlarMat);
-    wallSouth.position.set(-6, 0.1, 6.1);
+    const wallSouth = new THREE.Mesh(new THREE.BoxGeometry(quay.width, 1 - quay.bedY, 0.8), ashlarMat);
+    wallSouth.position.set(quay.centerX, (1 + quay.bedY) / 2, quay.southWater + 0.1);
     wallSouth.receiveShadow = true;
     terrainGroup.add(wallSouth);
+
+    // Set the river walk apart from the larger square. Its narrow stone margin
+    // stays flush with the paving, with cast-iron gullies at the low edge.
+    const margin = new THREE.MeshStandardMaterial({ color: 0x958b78, roughness: 0.90 });
+    const iron = new THREE.MeshStandardMaterial({ color: 0x454c49, roughness: 0.64, metalness: 0.38 });
+    const slot = new THREE.MeshStandardMaterial({ color: 0x242925, roughness: 0.92 });
+    const masonry = new THREE.Group();
+    for (const [edge, inland] of [[quay.northWater, -1], [quay.southWater, 1]]) {
+      const border = new THREE.Mesh(new THREE.BoxGeometry(quay.width, 0.025, 0.19), margin);
+      border.position.set(quay.centerX, 1.003, edge + inland * 2.35);
+      border.receiveShadow = true;
+      masonry.add(border);
+      for (let x = -36; x < 32; x += 8) {
+        const grate = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.026, 0.32), iron);
+        grate.position.set(x, 1.013, edge + inland * 2.04);
+        masonry.add(grate);
+        for (let i = -2; i <= 2; i++) {
+          const gap = new THREE.Mesh(new THREE.BoxGeometry(0.041, 0.008, 0.23), slot);
+          gap.position.set(x + i * 0.08, 1.027, grate.position.z);
+          masonry.add(gap);
+        }
+      }
+    }
+    // Flush stone aprons mark where the public walk meets each entrance.
+    for (const [cx, cz, width, depth, tint] of [
+      [visits.museum.x, -9.8, 16.2, 6.8, 0xe6dcc3],
+      [visits["spirit-chime"].x, quay.southWater + 9.8, 10.2, 6.8, 0xadc2b4]
+    ]) {
+      const flags = new THREE.MeshStandardMaterial({
+        color: tint, roughness: 0.88,
+        map: repeatMasonry(getCobblestoneTexture(), width / 5.6, depth / 3.6)
+      });
+      const paving = new THREE.Mesh(new THREE.PlaneGeometry(width, depth), flags);
+      paving.rotation.x = -Math.PI / 2;
+      paving.position.set(cx, 1.012, cz);
+      paving.receiveShadow = true;
+      masonry.add(paving);
+      for (const side of [-1, 1]) {
+        const course = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.025, depth), margin);
+        course.position.set(cx + side * (width / 2 - 0.085), 1.008, cz);
+        course.receiveShadow = true;
+        masonry.add(course);
+        const sill = new THREE.Mesh(new THREE.BoxGeometry(width - 0.34, 0.025, 0.17), margin);
+        sill.position.set(cx, 1.008, cz + side * (depth / 2 - 0.085));
+        sill.receiveShadow = true;
+        masonry.add(sill);
+      }
+    }
+    batchArchitecture(masonry);
+    terrainGroup.add(masonry);
 
     // Continuous Bolted Timber Rub-Rails (木质防撞贴木) along waterline
     for (const [wz, yPos] of [
       [-0.66, 0.15],
-      [5.66, 0.15]
+      [quay.southWater - 0.34, 0.15]
     ]) {
-      const rubRail = new THREE.Mesh(new THREE.BoxGeometry(46, 0.22, 0.14), timberRailMat);
-      rubRail.position.set(-6, yPos, wz);
-      terrainGroup.add(rubRail);
+      const runs = wz < 0 ? northRuns : [[quay.centerX - quay.width / 2, quay.centerX + quay.width / 2]];
+      for (const [start, end] of runs) {
+        const rubRail = new THREE.Mesh(new THREE.BoxGeometry(end - start, 0.22, 0.14), timberRailMat);
+        rubRail.position.set((start + end) / 2, yPos, wz);
+        terrainGroup.add(rubRail);
+      }
 
       // Square iron bolt heads every 3 meters
-      for (let bx = -28; bx <= 16; bx += 3) {
+      for (let bx = quay.centerX - quay.width / 2 + 2; bx < quay.centerX + quay.width / 2; bx += 4) {
+        if (wz < 0 && bx >= gapLeft && bx <= gapRight) continue;
         const bolt = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 0.04), ironSluiceMat);
         bolt.position.set(bx, yPos, wz > 0 ? wz - 0.08 : wz + 0.08);
         terrainGroup.add(bolt);
@@ -492,8 +579,8 @@ export class World3DEnvironment {
     const sluicePositions = [
       [-16, -1.1, 0.3, Math.PI],
       [8, -1.1, 0.3, Math.PI],
-      [-12, 6.1, 0.3, 0],
-      [6, 6.1, 0.3, 0]
+      [-12, quay.southWater + 0.1, 0.3, 0],
+      [6, quay.southWater + 0.1, 0.3, 0]
     ];
     for (const [sx, sz, sy, sRotY] of sluicePositions) {
       const sluiceGroup = new THREE.Group();
@@ -530,31 +617,35 @@ export class World3DEnvironment {
 
     // 1.7 Historical River Water Steps (河埠头下水石阶) into water near pier
     const waterStepsGroup = new THREE.Group();
-    waterStepsGroup.position.set(2.4, 0, -1.1);
-
-    const stepStoneMat = new THREE.MeshStandardMaterial({ color: 0x827a69, roughness: 0.85 });
-    const algaeStoneMat = new THREE.MeshStandardMaterial({ color: 0x243e34, roughness: 0.95 });
-
-    for (let st = 0; st < 6; st++) {
-      const stepY = 0.95 - st * 0.22;
-      const stepZ = st * 0.38;
-      const isSubmerged = stepY <= 0.25;
-
-      const stepMesh = new THREE.Mesh(
-        new THREE.BoxGeometry(3.2, 0.22, 0.48),
-        isSubmerged ? algaeStoneMat : stepStoneMat
-      );
-      stepMesh.position.set(0, stepY, stepZ);
-      stepMesh.receiveShadow = true;
-      waterStepsGroup.add(stepMesh);
-      this.walkableMeshes.push(stepMesh);
+    waterStepsGroup.position.set(waterSteps.x, 0, waterSteps.start);
+    const stoneGrain = getSurfaceFinish("limestone");
+    const stepStone = new THREE.MeshStandardMaterial({ color: 0xa29b8b, map: stoneGrain, bumpMap: stoneGrain, bumpScale: 0.013, roughness: 0.85 });
+    const wetStone = new THREE.MeshStandardMaterial({ color: 0x53625a, map: stoneGrain, bumpMap: stoneGrain, bumpScale: 0.009, roughness: 0.64 });
+    const joints = new THREE.MeshStandardMaterial({ color: 0x4d4e43, roughness: 0.95 });
+    for (let i = 0; i < waterSteps.count; i++) {
+      const top = treadHeight(i), h = top - quay.bedY;
+      const block = new THREE.Mesh(new THREE.BoxGeometry(waterSteps.width, h, waterSteps.run),
+        top <= quay.waterY + 0.03 ? wetStone : stepStone);
+      block.position.set(0, (top + quay.bedY) / 2, (i + 0.5) * waterSteps.run);
+      block.name = `Quay water step ${i + 1}`;
+      block.receiveShadow = true;
+      waterStepsGroup.add(block);
+      this.walkableMeshes.push(block);
+      // Joints continue over the worn nose and down the next exposed riser.
+      for (let jointX = -1.11 + (i % 2) * 0.41; jointX < waterSteps.width / 2 - 0.20; jointX += 1.06) {
+        const groove = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.006, waterSteps.run), joints);
+        groove.position.set(jointX, top, block.position.z);
+        const face = new THREE.Mesh(new THREE.BoxGeometry(0.012, waterSteps.rise, 0.005), joints);
+        face.position.set(jointX, top - waterSteps.rise / 2, block.position.z + waterSteps.run / 2);
+        waterStepsGroup.add(groove, face);
+      }
     }
     terrainGroup.add(waterStepsGroup);
 
     // 1.8 Cast-Iron Mooring Rings (嵌石铸铁系缆环) along quayside face
     for (const [rx, rz, rRotY] of [
       [-22, -0.68, Math.PI], [-14, -0.68, Math.PI], [-6, -0.68, Math.PI], [4, -0.68, Math.PI], [12, -0.68, Math.PI],
-      [-20, 5.68, 0], [-12, 5.68, 0], [-4, 5.68, 0], [4, 5.68, 0], [12, 5.68, 0]
+      [-20, quay.southWater - 0.32, 0], [-12, quay.southWater - 0.32, 0], [-4, quay.southWater - 0.32, 0], [4, quay.southWater - 0.32, 0], [12, quay.southWater - 0.32, 0]
     ]) {
       const ringGroup = new THREE.Group();
       ringGroup.position.set(rx, 0.6, rz);
@@ -586,7 +677,7 @@ export class World3DEnvironment {
 
     const bollardPositions = [
       [-18, -1.1], [-10, -1.1], [-2, -1.1], [6, -1.1], [14, -1.1],
-      [-16, 6.1], [-8, 6.1], [2, 6.1], [10, 6.1]
+      [-16, quay.southWater + 0.1], [-8, quay.southWater + 0.1], [2, quay.southWater + 0.1], [10, quay.southWater + 0.1]
     ];
     for (const [bx, bz] of bollardPositions) {
       const bollard = new THREE.Group();
@@ -609,6 +700,7 @@ export class World3DEnvironment {
       terrainGroup.add(bollard);
     }
 
+    batchArchitecture(terrainGroup, this.walkableMeshes);
     this.root.add(terrainGroup);
   }
 
@@ -619,8 +711,17 @@ export class World3DEnvironment {
     /* -------------------------------------------------------------- */
   /* 2. Dynamic Historic Singapore River Waterbody                 */
   /* -------------------------------------------------------------- */
+  public captureRiverbanks(renderer: THREE.WebGLRenderer, scene: THREE.Scene) {
+    this.waterMesh.visible = false;
+    try {
+      this.waterReflections.capture(renderer, scene);
+    } finally {
+      this.waterMesh.visible = true;
+    }
+  }
+
   private buildWater() {
-    this.waterGeo = new THREE.PlaneGeometry(62, 16, 60, 24);
+    this.waterGeo = new THREE.PlaneGeometry(quay.width, quay.southWater - quay.northWater, 84, 50);
     const pos = this.waterGeo.attributes.position;
     this.waterBasePositions = new Float32Array(pos.array);
 
@@ -628,14 +729,18 @@ export class World3DEnvironment {
     const vertexCount = pos.count;
     const colors = new Float32Array(vertexCount * 3);
     for (let i = 0; i < vertexCount; i++) {
-      this.hydroSystem.computeDepthColor(0.65, this.scratchHydroColor);
+      this.hydroSystem.computeDepthColor(this.hydroSystem.waterDepth, this.scratchHydroColor);
       colors[i * 3] = this.scratchHydroColor.r;
       colors[i * 3 + 1] = this.scratchHydroColor.g;
       colors[i * 3 + 2] = this.scratchHydroColor.b;
     }
     this.waterGeo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
 
+    const rippleSource = getSurfaceFinish("ripples");
+    const ripples = rippleSource && repeatMasonry(rippleSource, quay.width / 8, (quay.southWater - quay.northWater) / 4);
     const waterMat = new THREE.MeshStandardMaterial({
+      bumpMap: ripples,
+      bumpScale: 0.034,
       color: 0xffffff,
       vertexColors: true,
       roughness: 0.18,
@@ -645,9 +750,10 @@ export class World3DEnvironment {
       opacity: 0.90,
       flatShading: false
     });
+    this.waterReflections.attach(waterMat);
     this.waterMesh = new THREE.Mesh(this.waterGeo, waterMat);
     this.waterMesh.rotation.x = -Math.PI / 2;
-    this.waterMesh.position.set(-4, 0.2, 2.5);
+    this.waterMesh.position.set(quay.centerX, quay.waterY, riverCenterZ);
     this.waterMesh.receiveShadow = true;
     this.root.add(this.waterMesh);
 
@@ -659,13 +765,13 @@ export class World3DEnvironment {
       transparent: true,
       opacity: 0.72
     });
-    const leftCut = new THREE.Mesh(new THREE.BoxGeometry(16, 2.8, 0.2), cutawayMat);
-    leftCut.position.set(-35, -1.2, 2.5);
-    leftCut.rotation.y = Math.PI / 2;
+    const leftCut = new THREE.Mesh(new THREE.PlaneGeometry(quay.southWater - quay.northWater, quay.waterY - quay.bedY), cutawayMat);
+    leftCut.position.set(quay.centerX - quay.width / 2, (quay.waterY + quay.bedY) / 2, riverCenterZ);
+    leftCut.rotation.y = -Math.PI / 2;
     this.root.add(leftCut);
 
-    const rightCut = new THREE.Mesh(new THREE.BoxGeometry(16, 2.8, 0.2), cutawayMat);
-    rightCut.position.set(27, -1.2, 2.5);
+    const rightCut = new THREE.Mesh(new THREE.PlaneGeometry(quay.southWater - quay.northWater, quay.waterY - quay.bedY), cutawayMat);
+    rightCut.position.set(quay.centerX + quay.width / 2, (quay.waterY + quay.bedY) / 2, riverCenterZ);
     rightCut.rotation.y = Math.PI / 2;
     this.root.add(rightCut);
 
@@ -692,7 +798,7 @@ export class World3DEnvironment {
 
     for (const [px, py, pz] of padPositions) {
       const cluster = new THREE.Group();
-      cluster.position.set(px, py, pz);
+      cluster.position.set(px, py, openWaterZ(px, pz, 1.24));
 
       for (let i = 0; i < 3; i++) {
         const r = 0.4 + (i % 2) * 0.15;
@@ -753,6 +859,7 @@ export class World3DEnvironment {
 
       cluster.add(flowerGroup);
 
+      batchArchitecture(cluster);
       this.lotusPads.push(cluster);
       this.root.add(cluster);
     }
@@ -760,245 +867,9 @@ export class World3DEnvironment {
 /* 3. Historical Cavenagh Suspension Truss Bridge (1869 加文纳悬索桁架桥) */
   /* -------------------------------------------------------------- */
   private buildBridge() {
-    const bridgeGroup = new THREE.Group();
-    bridgeGroup.position.set(0, 0.7, 2.5);
-
-    // 1. Walkable Deck (preserved dimensions for test locomotion)
-    const deckGeo = new THREE.BoxGeometry(6.4, 0.5, 9.5);
-    const woodDeckMat = new THREE.MeshStandardMaterial({
-      map: getWoodPlankTexture(),
-      roughness: 0.75,
-      metalness: 0.05
-    });
-    const bridgeDeck = new THREE.Mesh(deckGeo, woodDeckMat);
-    bridgeDeck.castShadow = true;
-    bridgeDeck.receiveShadow = true;
-    bridgeGroup.add(bridgeDeck);
-    this.walkableMeshes.push(bridgeDeck);
-
-    // 2. Argyll Granite Bridge Towers (阿盖尔花岗岩八棱桥塔 - 4座石塔)
-    const graniteTex = getAshlarWallTexture();
-    graniteTex.wrapS = THREE.RepeatWrapping;
-    graniteTex.wrapT = THREE.RepeatWrapping;
-    graniteTex.repeat.set(1, 3);
-    const graniteTowerMat = new THREE.MeshStandardMaterial({
-      map: graniteTex,
-      roughness: 0.65,
-      metalness: 0.05
-    });
-    const ironStructureMat = new THREE.MeshStandardMaterial({ color: 0x202624, roughness: 0.45, metalness: 0.85 });
-    const brassBadgeMat = new THREE.MeshStandardMaterial({ color: 0xd4af37, roughness: 0.35, metalness: 0.85 });
-
-    const towerZPositions = [-4.6, 4.6];
-    const towerXPositions = [-3.15, 3.15];
-
-    towerXPositions.forEach((tx) => {
-      towerZPositions.forEach((tz) => {
-        const towerGroup = new THREE.Group();
-        towerGroup.position.set(tx, 0, tz);
-
-        // Stepped granite plinth base
-        const plinth = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.4, 0.95), graniteTowerMat);
-        plinth.position.y = 0.7;
-        plinth.castShadow = true;
-        towerGroup.add(plinth);
-
-        // Octagonal granite column pylon
-        const pylon = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.44, 2.8, 8), graniteTowerMat);
-        pylon.position.y = 2.4;
-        pylon.castShadow = true;
-        towerGroup.add(pylon);
-
-        // Heavy cast-iron cable saddle housing at tower peak
-        const saddle = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.35, 0.65), ironStructureMat);
-        saddle.position.y = 3.8;
-        towerGroup.add(saddle);
-
-        // Decorative tower finial spire
-        const finial = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.12, 0.5, 8), brassBadgeMat);
-        finial.position.y = 4.2;
-        towerGroup.add(finial);
-
-        bridgeGroup.add(towerGroup);
-      });
-    });
-
-    // 3. Mathematical Catenary Suspension Chains & Hangers (双悬链线锻铁拉索与垂直吊杆)
-    towerXPositions.forEach((cx) => {
-      const segCount = 20;
-      for (let s = 0; s < segCount; s++) {
-        const z0 = -4.6 + (s / segCount) * 9.2;
-        const z1 = -4.6 + ((s + 1) / segCount) * 9.2;
-        const normZ0 = z0 / 4.6;
-        const normZ1 = z1 / 4.6;
-        const y0 = 1.35 + 2.45 * (normZ0 * normZ0);
-        const y1 = 1.35 + 2.45 * (normZ1 * normZ1);
-
-        const linkMidZ = (z0 + z1) / 2;
-        const linkMidY = (y0 + y1) / 2;
-        const linkLen = Math.hypot(z1 - z0, y1 - y0);
-
-        const link = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.045, 0.045, linkLen, 6),
-          ironStructureMat
-        );
-        link.position.set(cx, linkMidY, linkMidZ);
-        link.rotation.x = Math.atan2(z1 - z0, y1 - y0);
-        bridgeGroup.add(link);
-      }
-
-      // Vertical steel hanger rods connecting catenary to deck
-      for (let h = -4.0; h <= 4.0; h += 0.8) {
-        const normH = h / 4.6;
-        const cableY = 1.35 + 2.45 * (normH * normH);
-        const rodHeight = cableY - 0.35;
-        if (rodHeight > 0.3) {
-          const rod = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.02, 0.02, rodHeight, 6),
-            ironStructureMat
-          );
-          rod.position.set(cx, 0.35 + rodHeight / 2, h);
-          bridgeGroup.add(rod);
-        }
-      }
-    });
-
-    // 4. Glasgow Steel Lattice Cross-Braced Trusses (菱形双交叉斜撑钢桁架)
-    towerXPositions.forEach((rx) => {
-      // Top chord steel beam
-      const topChord = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.12, 9.5), ironStructureMat);
-      topChord.position.set(rx, 1.65, 0);
-      bridgeGroup.add(topChord);
-
-      // Bottom chord steel beam
-      const bottomChord = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.12, 9.5), ironStructureMat);
-      bottomChord.position.set(rx, 0.35, 0);
-      bridgeGroup.add(bottomChord);
-
-      // Diamond Cross-Lattice Diagonal Struts (菱形交叉网格与铆钉节点板)
-      const bays = 12;
-      const bayWidth = 9.2 / bays;
-      for (let b = 0; b < bays; b++) {
-        const bz0 = -4.6 + b * bayWidth;
-        const bz1 = bz0 + bayWidth;
-        const diagLen = Math.hypot(bayWidth, 1.3);
-
-        // Diagonal 1
-        const d1 = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, diagLen, 4), ironStructureMat);
-        d1.position.set(rx, 1.0, (bz0 + bz1) / 2);
-        d1.rotation.x = Math.atan2(bayWidth, 1.3);
-        bridgeGroup.add(d1);
-
-        // Diagonal 2
-        const d2 = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, diagLen, 4), ironStructureMat);
-        d2.position.set(rx, 1.0, (bz0 + bz1) / 2);
-        d2.rotation.x = -Math.atan2(bayWidth, 1.3);
-        bridgeGroup.add(d2);
-
-        // Joint gusset plate
-        const gusset = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.14, 0.14), ironStructureMat);
-        gusset.position.set(rx, 1.0, (bz0 + bz1) / 2);
-        bridgeGroup.add(gusset);
-      }
-    });
-
-    // 5. Authentic British Police Notice Plate on Overhead Portal Crossbeam (1869 桥门顶梁警示铸铁铜牌)
-    for (const pz of [-4.6, 4.6]) {
-      const noticeGroup = new THREE.Group();
-      noticeGroup.position.set(0, 3.82, pz);
-
-      const portalBeam = new THREE.Mesh(new THREE.BoxGeometry(6.3, 0.14, 0.16), ironStructureMat);
-      noticeGroup.add(portalBeam);
-
-      const noticePlate = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.48, 0.08), brassBadgeMat);
-      noticeGroup.add(noticePlate);
-
-      const noticeBorder = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.54, 0.06), ironStructureMat);
-      noticeGroup.add(noticeBorder);
-
-      bridgeGroup.add(noticeGroup);
-    }
-
-    // 6. Victorian Gas Lanterns on Bridge Pedestals
-    const lampGlowMat = new THREE.MeshStandardMaterial({
-      color: 0xffeaae,
-      emissive: 0xffaa33,
-      emissiveIntensity: 0.9,
-      roughness: 0.25,
-      transparent: true,
-      opacity: 0.85
-    });
-
-    for (const [px, pz] of [[-3.15, -4.6], [3.15, -4.6], [-3.15, 4.6], [3.15, 4.6]]) {
-      const lanternPost = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, 0.9, 8), ironStructureMat);
-      lanternPost.position.set(px, 4.15, pz);
-      bridgeGroup.add(lanternPost);
-
-      const lanternGlass = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.16, 0.45, 4), lampGlowMat);
-      lanternGlass.rotation.y = Math.PI / 4;
-      lanternGlass.position.set(px, 4.75, pz);
-      bridgeGroup.add(lanternGlass);
-
-      const mantle = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 8), new THREE.MeshBasicMaterial({ color: 0xfff6cf }));
-      mantle.position.set(px, 4.75, pz);
-      bridgeGroup.add(mantle);
-
-      const cap = new THREE.Mesh(new THREE.ConeGeometry(0.35, 0.2, 4), ironStructureMat);
-      cap.rotation.y = Math.PI / 4;
-      cap.position.set(px, 5.05, pz);
-      bridgeGroup.add(cap);
-
-      const finialBall = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 8), brassBadgeMat);
-      finialBall.position.set(px, 5.2, pz);
-      bridgeGroup.add(finialBall);
-    }
-
-    const bridgeLampLight = new THREE.PointLight(0xffb84d, 1.4, 14);
-    bridgeLampLight.position.set(0, 5.2, 0);
-    bridgeGroup.add(bridgeLampLight);
-    this.pointLights.push(bridgeLampLight);
-    this.lampLights.push(bridgeLampLight);
-
-    // Cascading Bougainvillea vine garlands & multi-bract flower clusters on bridge railings
-    const flowerMat = new THREE.MeshStandardMaterial({ color: 0xd8296a, roughness: 0.55 });
-    const coralBractMat = new THREE.MeshStandardMaterial({ color: 0xf24c7c, roughness: 0.5 });
-    const vineLeafMat = new THREE.MeshStandardMaterial({ color: 0x26542c, roughness: 0.75 });
-    for (let f = 0; f < 8; f++) {
-      const side = f % 2 === 0 ? -3.15 : 3.15;
-      const garlandGroup = new THREE.Group();
-      garlandGroup.position.set(side, 0.82 + (f % 3) * 0.08, -3.5 + f * 1.0);
-
-      // Leafy cascading vine cushion
-      for (let l = 0; l < 4; l++) {
-        const leafCluster = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 6), vineLeafMat);
-        leafCluster.scale.set(1.1, 0.75, 1.35);
-        leafCluster.position.set(
-          (l % 2 === 0 ? -0.04 : 0.04),
-          -l * 0.06,
-          (l - 1.5) * 0.14
-        );
-        garlandGroup.add(leafCluster);
-      }
-
-      // Blooming magenta & coral paper-flower bract clusters
-      for (let b = 0; b < 5; b++) {
-        const bract = new THREE.Mesh(
-          new THREE.SphereGeometry(0.09 + (b % 2) * 0.025, 7, 6),
-          b % 2 === 0 ? flowerMat : coralBractMat
-        );
-        bract.scale.set(1.2, 0.85, 1.1);
-        bract.position.set(
-          (b % 2 === 0 ? 0.06 : -0.06),
-          0.04 - b * 0.045,
-          (b - 2) * 0.11
-        );
-        garlandGroup.add(bract);
-      }
-
-      bridgeGroup.add(garlandGroup);
-    }
-
-    this.root.add(bridgeGroup);
+    const { root, deck } = createCavenaghBridge();
+    this.walkableMeshes.push(deck);
+    this.root.add(root);
   }
 
   /* -------------------------------------------------------------- */
@@ -1006,7 +877,7 @@ export class World3DEnvironment {
   /* -------------------------------------------------------------- */
   private buildShophouseRow() {
     const shophouseGroup = new THREE.Group();
-    shophouseGroup.position.set(0, 1.0, 15.5);
+    shophouseGroup.position.set(0, 1.0, quay.marketZ);
 
     interface ShophouseConfig {
       x: number;
@@ -1025,11 +896,11 @@ export class World3DEnvironment {
     const shophouses: ShophouseConfig[] = [
       {
         x: -12.5,
-        width: 5.6,
+        width: 6.4,
         height: 7.2,
-        color: 0xb85d38, // Terracotta Ochre
-        accentColor: 0x733219,
-        trimColor: 0xd4af37, // Gold Leaf
+        color: 0xb98b73, // Ochre-tinted limewash
+        accentColor: 0x876754,
+        trimColor: 0xd5c6a8,
         palette: "terracotta",
         crestType: "herbal",
         nameZh: "同德堂 國藥行",
@@ -1038,10 +909,10 @@ export class World3DEnvironment {
       },
       {
         x: -6.2, // Aligned with Guan Huat Spice Landmark (-6.20, 1.20, 14.00)
-        width: 5.8,
+        width: 6.2,
         height: 7.8,
-        color: 0x3d7a6e, // Straits Mint Green
-        accentColor: 0x224942,
+        color: 0x91ac99, // Straits Mint Green
+        accentColor: 0x547268,
         trimColor: 0xe0d6c3,
         palette: "mint",
         crestType: "spice",
@@ -1051,10 +922,10 @@ export class World3DEnvironment {
       },
       {
         x: 0,
-        width: 5.6,
+        width: 6.2,
         height: 7.0,
         color: 0xded3ba, // Colonial Cream White
-        accentColor: 0x20343e, // Admiralty Navy
+        accentColor: 0x58666b, // Admiralty Navy
         trimColor: 0xf5efe4,
         palette: "navy",
         crestType: "maritime",
@@ -1064,11 +935,11 @@ export class World3DEnvironment {
       },
       {
         x: 6.2, // Aligned with Hop Hing Tea House Landmark (6.20, 1.20, 14.00)
-        width: 5.8,
+        width: 6.2,
         height: 7.5,
-        color: 0xa8525b, // Vintage Peranakan Rose
-        accentColor: 0x5e262c,
-        trimColor: 0x4d7564, // Celadon Jade
+        color: 0xc1988d, // Vintage Peranakan Rose
+        accentColor: 0x8f6d61,
+        trimColor: 0xd3c6ab, // Celadon Jade
         palette: "rose",
         crestType: "tea",
         nameZh: "合興茶莊 茗茶",
@@ -1078,22 +949,29 @@ export class World3DEnvironment {
     ];
 
     const roofTileMat = new THREE.MeshStandardMaterial({
-      map: getRoofTileTexture(),
-      roughness: 0.82
+      vertexColors: true,
+      roughness: 0.91
     });
-    const woodShutterMat = new THREE.MeshStandardMaterial({ color: 0x241b14, roughness: 0.7 });
+    const woodShutterMat = new THREE.MeshStandardMaterial({ color: 0x554b3b, roughness: 0.7 });
     const woodTrimMat = new THREE.MeshStandardMaterial({ color: 0x3a2416, roughness: 0.65 });
     const ironHingeMat = new THREE.MeshStandardMaterial({ color: 0x1f1d1a, roughness: 0.5, metalness: 0.8 });
-    const windowGlowMat = new THREE.MeshBasicMaterial({ color: 0xffd27d });
-    const fanlightGlowMat = new THREE.MeshBasicMaterial({ color: 0xffe29e });
+    const windowGlowMat = new THREE.MeshStandardMaterial({ color: 0x54605b, emissive: 0x201b14, roughness: 0.35 });
+    const fanlightGlowMat = new THREE.MeshStandardMaterial({ color: 0x8a9d98, roughness: 0.28 });
     const goldLeafMat = new THREE.MeshStandardMaterial({ color: 0xd4af37, roughness: 0.35, metalness: 0.75 });
-    const terraRoofRidgeMat = new THREE.MeshStandardMaterial({ color: 0x7a301d, roughness: 0.85 });
+    const terraRoofRidgeMat = new THREE.MeshStandardMaterial({ color: 0xa78068, roughness: 0.88 });
 
     shophouses.forEach((sh, idx) => {
       const house = new THREE.Group();
+      house.name = sh.nameEn;
       house.position.set(sh.x, 0, 0);
 
-      const facadeMat = new THREE.MeshStandardMaterial({ color: sh.color, roughness: 0.72 });
+      const facadeMat = new THREE.MeshStandardMaterial({
+        color: sh.color,
+        map: getSurfaceFinish("limewash"),
+        bumpMap: getSurfaceFinish("limewash"),
+        bumpScale: 0.016,
+        roughness: 0.89
+      });
       const accentMat = new THREE.MeshStandardMaterial({ color: sh.accentColor, roughness: 0.75 });
       const trimMat = new THREE.MeshStandardMaterial({ color: sh.trimColor, roughness: 0.5 });
       const peranakanTileMat = new THREE.MeshStandardMaterial({
@@ -1124,12 +1002,27 @@ export class World3DEnvironment {
       // 1. Walkable arcade stone floor
       const arcadeFloor = new THREE.Mesh(
         new THREE.BoxGeometry(sh.width, 0.2, 3.0),
-        new THREE.MeshStandardMaterial({ color: 0x4d453b, roughness: 0.85 })
+        new THREE.MeshStandardMaterial({
+          color: 0x978878,
+          map: getSurfaceFinish("limestone"),
+          bumpMap: getSurfaceFinish("limestone"),
+          bumpScale: 0.012,
+          roughness: 0.82
+        })
       );
       arcadeFloor.position.set(0, 0.1, -1.5);
       arcadeFloor.receiveShadow = true;
       house.add(arcadeFloor);
       this.walkableMeshes.push(arcadeFloor);
+      const floorMap = repeatMasonry(getArcadePaverTexture(), Math.round(sh.width / 0.31), 10);
+      const tiles = new THREE.Mesh(new THREE.PlaneGeometry(sh.width - 0.10, 2.90), new THREE.MeshStandardMaterial({
+        map: floorMap, roughness: 0.67
+      }));
+      tiles.rotation.x = -Math.PI / 2;
+      tiles.position.set(0, 0.204, -1.5);
+      tiles.receiveShadow = true;
+      house.add(tiles);
+
 
       // Arcade ceiling (underside of upper floor cantilever)
       const arcadeCeiling = new THREE.Mesh(
@@ -1147,7 +1040,7 @@ export class World3DEnvironment {
       }
 
       // 2. Colonnade front pillars with molded plinth, chamfered shaft, and bracket capital
-      const colXCoords = [-sh.width * 0.42, sh.width * 0.42];
+      const colXCoords = idx === shophouses.length - 1 ? [-sh.width / 2, sh.width / 2] : [-sh.width / 2];
       for (const cx of colXCoords) {
         const pillarCol = new THREE.Group();
         pillarCol.position.set(cx, 0, -2.9);
@@ -1190,8 +1083,8 @@ export class World3DEnvironment {
       }
 
       // 3. Transitional Five-Foot-Way segmental archway spandrel spanning between colonnade columns (flush in XY plane!)
-      const archSpan = sh.width * 0.84;
-      const halfArchW = (sh.width - 0.16) * 0.5;
+      const archSpan = sh.width;
+      const halfArchW = sh.width * 0.5 - 0.025;
       const innerArchHalf = archSpan * 0.44;
       const spandrelShape = new THREE.Shape();
       spandrelShape.moveTo(-halfArchW, 2.26);
@@ -1265,10 +1158,24 @@ export class World3DEnvironment {
       blindGroup.position.set(sh.width * 0.18, 2.46, -2.84);
       house.add(blindGroup);
 
-      const blindMat = new THREE.MeshStandardMaterial({ color: 0x9e8055, roughness: 0.82 });
-      const blind = new THREE.Mesh(new THREE.BoxGeometry(sh.width * 0.42, 0.28, 0.02), blindMat);
-      blind.position.set(0, -0.14, 0);
-      blindGroup.add(blind);
+      const blindMat = new THREE.MeshStandardMaterial({ color: 0xba9f74, roughness: 0.87 });
+      const drop = [0.18, 0.34, 0.15, 0.27][idx];
+      const blindWidth = sh.width * 0.39;
+      for (let y = -0.012; y > -drop; y -= 0.025) {
+        const reed = new THREE.Mesh(new THREE.BoxGeometry(blindWidth, 0.022, 0.012), blindMat);
+        reed.position.y = y;
+        blindGroup.add(reed);
+      }
+      for (const x of [-0.44, -0.07, 0.36]) {
+        const binding = new THREE.Mesh(new THREE.BoxGeometry(0.012, drop, 0.022), woodTrimMat);
+        binding.position.set(x * blindWidth, -drop / 2, 0);
+        blindGroup.add(binding);
+      }
+      const roll = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.056, blindWidth, 10), blindMat);
+      roll.rotation.z = Math.PI / 2;
+      roll.position.y = -drop;
+      blindGroup.add(roll);
+      batchArchitecture(blindGroup);
 
       this.shophouseBanners.push({ group: bannerGroup, phase: idx * 1.4 });
       this.shophouseBanners.push({ group: blindGroup, phase: idx * 1.4 + 0.8 });
@@ -1276,67 +1183,24 @@ export class World3DEnvironment {
       // 5. Peranakan Encaustic Tile Dado Wainscoting on Inner Wall & Party Returns (娘惹花砖腰线墙裙)
       // Inner arcade wall
       const innerWallMat = new THREE.MeshStandardMaterial({ color: 0xede4d4, roughness: 0.8 });
-      const innerWall = new THREE.Mesh(new THREE.BoxGeometry(sh.width, 2.7, 0.2), innerWallMat);
-      innerWall.position.set(0, 1.35, -0.05);
-      house.add(innerWall);
-
-      // Dado ceramic tile wainscot
-      const tileDado = new THREE.Mesh(
-        new THREE.PlaneGeometry(sh.width, 0.95),
-        peranakanTileMat
+      const shop = createShopEntrance(
+        sh.width, idx, innerWallMat, peranakanTileMat, woodTrimMat, timberDoorMat, goldLeafMat
       );
-      tileDado.rotation.y = Math.PI;
-      tileDado.position.set(0, 0.65, -0.16);
-      house.add(tileDado);
+      house.add(shop.entry);
+      this.walkableMeshes.push(shop.floor);
 
-      // Dado chair-rail cap molding
-      const dadoRail = new THREE.Mesh(new THREE.BoxGeometry(sh.width + 0.05, 0.08, 0.08), woodTrimMat);
-      dadoRail.position.set(0, 1.16, -0.16);
-      house.add(dadoRail);
-
-      // Side party wall tile returns & full-height enclosing courtyard wings on terrace ends
-      for (const px of [-sh.width / 2 + 0.05, sh.width / 2 - 0.05]) {
-        const sideTileDado = new THREE.Mesh(
-          new THREE.PlaneGeometry(2.7, 0.95),
-          peranakanTileMat
-        );
-        sideTileDado.rotation.y = px < 0 ? Math.PI / 2 : -Math.PI / 2;
-        sideTileDado.position.set(px, 0.65, -1.45);
-        house.add(sideTileDado);
-
-        const sideDadoRail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 2.7), woodTrimMat);
-        sideDadoRail.position.set(px, 1.16, -1.45);
-        house.add(sideDadoRail);
-
-        if ((idx === 0 && px < 0) || (idx === shophouses.length - 1 && px > 0)) {
-          const endPartyWall = new THREE.Mesh(
-            new THREE.BoxGeometry(0.14, 2.78, 2.88),
-            innerWallMat
-          );
-          endPartyWall.position.set(px + (px > 0 ? 0.08 : -0.08), 1.39, -1.48);
-          endPartyWall.castShadow = true;
-          endPartyWall.receiveShadow = true;
-          house.add(endPartyWall);
-
-          const friezeTrim = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 2.92), accentMat);
-          friezeTrim.position.set(px + (px > 0 ? 0.08 : -0.08), 2.74, -1.48);
-          house.add(friezeTrim);
-        }
+      // Shared bays are open along the length of the five-foot way.
+      // The exposed end returns stop at the shopfront to leave a side entrance.
+      if (idx === 0 || idx === shophouses.length - 1) {
+        const side = idx === 0 ? -1 : 1;
+        const returnWall = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.7, 0.72), innerWallMat);
+        returnWall.position.set(side * (sh.width / 2 - 0.09), 1.35, -0.51);
+        house.add(returnWall);
+        const dado = new THREE.Mesh(new THREE.PlaneGeometry(0.72, 0.95), peranakanTileMat);
+        dado.rotation.y = -side * Math.PI / 2;
+        dado.position.set(side * (sh.width / 2 - 0.185), 0.66, -0.51);
+        house.add(dado);
       }
-
-      // 6. Solid timber folding batten shopfront doors (传统实木排门)
-      const shopDoor = new THREE.Mesh(
-        new THREE.PlaneGeometry(2.4, 2.2),
-        timberDoorMat
-      );
-      shopDoor.rotation.y = Math.PI;
-      shopDoor.position.set(0, 1.3, -0.165);
-      house.add(shopDoor);
-
-      // Shopfront timber frame surround
-      const doorCasing = new THREE.Mesh(new THREE.BoxGeometry(2.6, 2.35, 0.06), woodTrimMat);
-      doorCasing.position.set(0, 1.32, -0.155);
-      house.add(doorCasing);
 
       // Warm interior lantern suspended in arcade bay (key lights on central shophouses)
       if (idx === 1 || idx === 3) {
@@ -1351,17 +1215,29 @@ export class World3DEnvironment {
       const lanternPivot = new THREE.Group();
       lanternPivot.position.set(0, 2.72, -1.5);
 
-      const lanternChain = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.55, 6), ironHingeMat);
-      lanternChain.position.set(0, -0.27, 0);
+      const lanternChain = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 0.13, 6), ironHingeMat);
+      lanternChain.position.y = -0.065;
       lanternPivot.add(lanternChain);
-
-      const lanternHousing = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.12, 0.32, 6), trimMat);
-      lanternHousing.position.set(0, -0.57, 0);
-      lanternPivot.add(lanternHousing);
-
-      const lanternFlame = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 8), new THREE.MeshBasicMaterial({ color: 0xfff0ad }));
-      lanternFlame.position.set(0, -0.60, 0);
-      lanternPivot.add(lanternFlame);
+      const lanternGlass = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.08, 0.20, 6), new THREE.MeshStandardMaterial({
+        color: 0xe0bf84, emissive: 0xffbe64, emissiveIntensity: 0.48, roughness: 0.44
+      }));
+      lanternGlass.position.y = -0.275;
+      lanternPivot.add(lanternGlass);
+      for (const [y, radius] of [[-0.155, 0.141], [-0.392, 0.101]]) {
+        const cap = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.78, radius, 0.048, 6), ironHingeMat);
+        cap.position.y = y;
+        lanternPivot.add(cap);
+      }
+      for (let rib = 0; rib < 6; rib++) {
+        const a = rib * Math.PI / 3;
+        const start = new THREE.Vector3(Math.sin(a) * 0.121, -0.174, Math.cos(a) * 0.121);
+        const end = new THREE.Vector3(Math.sin(a) * 0.082, -0.375, Math.cos(a) * 0.082);
+        const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.007, start.distanceTo(end), 4), ironHingeMat);
+        bar.position.lerpVectors(start, end, 0.5);
+        bar.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), start.sub(end).normalize());
+        lanternPivot.add(bar);
+      }
+      batchArchitecture(lanternPivot);
 
       house.add(lanternPivot);
       this.shophouseLanternPivots.push(lanternPivot);
@@ -1392,24 +1268,11 @@ export class World3DEnvironment {
       // -------------------------------------------------------------
       // 1. Upper Floor Main Building Volume & Ground-Floor Rear Courtyard Volume
       const upperHeight = sh.height - 2.8;
-      const upperFloor = new THREE.Mesh(
-        new THREE.BoxGeometry(sh.width, upperHeight, 6.2),
-        facadeMat
-      );
-      upperFloor.position.set(0, 2.8 + upperHeight / 2, 0);
-      upperFloor.castShadow = true;
-      upperFloor.receiveShadow = true;
-      house.add(upperFloor);
-
-      // Ground-floor enclosed shop body behind the Five-Foot-Way arcade (z = 0..+3.1)
-      const groundRearBody = new THREE.Mesh(
-        new THREE.BoxGeometry(sh.width, 2.8, 3.1),
-        facadeMat
-      );
-      groundRearBody.position.set(0, 1.4, 1.55);
-      groundRearBody.castShadow = true;
-      groundRearBody.receiveShadow = true;
-      house.add(groundRearBody);
+      const windowXCoords = idx === 2 ? [-sh.width * 0.30, 0, sh.width * 0.30] : [-sh.width * 0.25, sh.width * 0.25];
+      const windowY = 4.45 + (idx === 1 ? 0.2 : 0);
+      house.add(createShopFrontWall(sh.width, sh.height, windowXCoords, windowY, idx === 2 ? 0.85 : 1, facadeMat, woodTrimMat));
+      const rearEnd = Math.min(17.4, quay.southEdge - quay.marketZ - 0.8);
+      house.add(createShopRearWing(sh.width, rearEnd, idx, facadeMat, woodTrimMat, roofTileMat, terraRoofRidgeMat, ironHingeMat));
 
       // Rear Street / Courtyard Facade Detailing (+Z face at z = +3.1) for Bird's-Eye Panorama
       const rearTileDado = new THREE.Mesh(
@@ -1428,7 +1291,7 @@ export class World3DEnvironment {
 
       // Rear arched timber courtyard doorway & casing
       const rearDoor = new THREE.Mesh(new THREE.PlaneGeometry(1.45, 2.05), timberDoorMat);
-      rearDoor.position.set(0, 1.18, 3.13);
+      rearDoor.position.set(0, 1.18, 3.16);
       house.add(rearDoor);
 
       const rearDoorCasing = new THREE.Mesh(new THREE.BoxGeometry(1.62, 2.18, 0.08), woodTrimMat);
@@ -1486,6 +1349,7 @@ export class World3DEnvironment {
           rShutter.rotation.y = lSide * -0.26;
           rWin.add(rShutter);
         }
+        batchArchitecture(rWin);
         house.add(rWin);
       }
 
@@ -1573,13 +1437,26 @@ export class World3DEnvironment {
       crownCornice.castShadow = true;
       house.add(crownCornice);
 
+      // A glazed frieze sits between two projecting lime mouldings.
+      const friezeY = sh.height - 0.56;
+      const band = new THREE.Mesh(new THREE.PlaneGeometry(sh.width - 0.34, 0.42), peranakanTileMat);
+      band.rotation.y = Math.PI;
+      band.position.set(0, friezeY, -3.15);
+      for (const dy of [-0.25, 0.25]) {
+        const lip = new THREE.Mesh(new THREE.BoxGeometry(sh.width + 0.08, 0.065, 0.22), trimMat);
+        lip.position.set(0, friezeY + dy, -3.13);
+        house.add(lip);
+      }
+      house.add(band);
+
       // -------------------------------------------------------------
       // C. Authentic French Louvered Shutters & Fanlights (百叶折页窗与明窗)
       // -------------------------------------------------------------
-      const windowXCoords = [-sh.width * 0.25, sh.width * 0.25];
+
       for (const wx of windowXCoords) {
         const winGroup = new THREE.Group();
-        winGroup.position.set(wx, 4.45, -3.12);
+        winGroup.position.set(wx, windowY, -3.12);
+        if (idx === 2) winGroup.scale.x = 0.85;
 
         // 1. Projecting molded window sill with supporting mini-corbels
         const sill = new THREE.Mesh(new THREE.BoxGeometry(1.68, 0.16, 0.3), trimMat);
@@ -1601,10 +1478,32 @@ export class World3DEnvironment {
         }
 
         // 3. Rectangular window opening with warm interior amber glow (facing -Z riverfront!)
-        const pane = new THREE.Mesh(new THREE.PlaneGeometry(1.15, 1.62), windowGlowMat);
+        const pane = new THREE.Mesh(new THREE.PlaneGeometry(1.29, 1.86), windowGlowMat);
         pane.rotation.y = Math.PI;
-        pane.position.set(0, -0.15, -0.02);
+        pane.position.set(0, -0.05, 0.25);
         winGroup.add(pane);
+        const sash = new THREE.Mesh(new THREE.BoxGeometry(0.036, 1.78, 0.05), woodTrimMat);
+        sash.position.set(0, -0.05, 0.215);
+        winGroup.add(sash);
+        for (const y of [-0.52, 0.29]) {
+          const glazingBar = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.028, 0.045), woodTrimMat);
+          glazingBar.position.set(0, y, 0.211);
+          winGroup.add(glazingBar);
+        }
+        const guard = new THREE.Mesh(new THREE.BoxGeometry(1.19, 0.064, 0.11), woodTrimMat);
+        guard.position.set(0, -0.22, 0.105);
+        winGroup.add(guard);
+        const balusterGeo = new THREE.LatheGeometry([
+          new THREE.Vector2(0.022, 0), new THREE.Vector2(0.025, 0.07),
+          new THREE.Vector2(0.014, 0.22), new THREE.Vector2(0.035, 0.37),
+          new THREE.Vector2(0.015, 0.51), new THREE.Vector2(0.023, 0.67)
+        ], 7);
+        for (let bar = 0; bar < 7; bar++) {
+          const baluster = new THREE.Mesh(balusterGeo, woodTrimMat);
+          baluster.position.set((bar - 3) * 0.155, -0.92, 0.105);
+          winGroup.add(baluster);
+        }
+
 
         // 4. Semi-Circular Sunburst Fanlight Transom (半圆太阳辐射纹明窗)
         const fanlightY = 0.85;
@@ -1617,11 +1516,11 @@ export class World3DEnvironment {
 
         // Glowing fanlight glass pane facing -Z riverfront
         const fanGlass = new THREE.Mesh(
-          new THREE.CircleGeometry(0.56, 20, 0, Math.PI),
+          new THREE.CircleGeometry(0.60, 20, 0, Math.PI),
           fanlightGlowMat
         );
         fanGlass.rotation.y = Math.PI;
-        fanGlass.position.set(0, fanlightY, -0.03);
+        fanGlass.position.set(0, fanlightY, 0.25);
         winGroup.add(fanGlass);
 
         // Keystone atop fanlight arch
@@ -1661,8 +1560,8 @@ export class World3DEnvironment {
         const leafH = 1.62;
 
         const shutterLeaves = [
-          { side: -1, angle: 0.34, hingeX: -0.58 }, // Left leaf swung outward toward -Z
-          { side: 1, angle: -0.34, hingeX: 0.58 }   // Right leaf swung outward toward -Z
+          { side: -1, angle: 0.57 + idx * 0.23 + (wx < 0 ? 0.45 : 0), hingeX: -0.58 }, // Left leaf swung outward toward -Z
+          { side: 1, angle: -0.45 - (idx % 2) * 0.76 - (wx > 0 ? 0.54 : 0), hingeX: 0.58 }   // Right leaf swung outward toward -Z
         ];
 
         for (const leafCfg of shutterLeaves) {
@@ -1696,30 +1595,14 @@ export class World3DEnvironment {
           midRail.position.set(0, 0, 0);
           panelGroup.add(midRail);
 
-          // 10 3D Louver Slats (5 in upper bay, 5 in lower bay) tilted at 28 degrees
-          const slatW = leafW - stileW * 2 - 0.01;
-          const slatThickness = 0.018;
-          const slatDepth = 0.055;
-          const slatTilt = 0.48; // ~28 degrees tilt for genuine tropical airflow
-
-          // Upper bay slats
-          for (let s = 0; s < 5; s++) {
-            const sy = 0.14 + s * 0.125;
-            const slat = new THREE.Mesh(new THREE.BoxGeometry(slatW, slatThickness, slatDepth), woodShutterMat);
-            slat.position.set(0, sy, 0);
-            slat.rotation.x = slatTilt;
-            slat.castShadow = true;
-            panelGroup.add(slat);
-          }
-
-          // Lower bay slats
-          for (let s = 0; s < 5; s++) {
-            const sy = -0.66 + s * 0.125;
-            const slat = new THREE.Mesh(new THREE.BoxGeometry(slatW, slatThickness, slatDepth), woodShutterMat);
-            slat.position.set(0, sy, 0);
-            slat.rotation.x = slatTilt;
-            slat.castShadow = true;
-            panelGroup.add(slat);
+          const slatGeo = new THREE.BoxGeometry(leafW - stileW * 2 - 0.006, 0.014, 0.108);
+          for (const firstY of [-0.645, 0.092]) {
+            for (let row = 0; row < 9; row++) {
+              const blade = new THREE.Mesh(slatGeo, woodShutterMat);
+              blade.position.y = firstY + row * 0.076;
+              blade.rotation.x = 0.72;
+              panelGroup.add(blade);
+            }
           }
 
           shutterLeaf.add(panelGroup);
@@ -1738,6 +1621,7 @@ export class World3DEnvironment {
           winGroup.add(shutterLeaf);
         }
 
+        batchArchitecture(winGroup);
         house.add(winGroup);
       }
 
@@ -1749,7 +1633,7 @@ export class World3DEnvironment {
 
       if (idx === 0) {
         // Shop 1: 同德堂药行 (Tong De Tang) - Baroque Segmental Arched Pediment (flush XY extrusion!)
-        const archR = sh.width * 0.38;
+        const archR = sh.width * 0.32;
         const paraShape = new THREE.Shape();
         paraShape.moveTo(-sh.width * 0.46, 0);
         paraShape.lineTo(sh.width * 0.46, 0);
@@ -1931,6 +1815,7 @@ export class World3DEnvironment {
         pedimentGroup.add(teaUrnLid);
       }
 
+      pedimentGroup.scale.y = [0.70, 0.88, 0.83, 0.85][idx];
       house.add(pedimentGroup);
 
       // -------------------------------------------------------------
@@ -1939,76 +1824,16 @@ export class World3DEnvironment {
       const roofGroup = new THREE.Group();
       roofGroup.position.set(0, sh.height + 0.18, 0);
 
-      // 1. Dual-pitch roof planes with interlocking terracotta tile texture
-      const frontSlopeLen = 3.6;
-      const frontSlopeAngle = 0.38; // ~22 degrees pitch slope
-
-      const frontPitch = new THREE.Mesh(
-        new THREE.PlaneGeometry(sh.width + 0.3, frontSlopeLen),
-        roofTileMat
-      );
-      frontPitch.rotation.x = -Math.PI / 2 - frontSlopeAngle;
-      frontPitch.position.set(0, 0.85, -1.95);
-      frontPitch.castShadow = true;
-      frontPitch.receiveShadow = true;
-      roofGroup.add(frontPitch);
-
-      // Rear slope
-      const rearPitch = new THREE.Mesh(
-        new THREE.PlaneGeometry(sh.width + 0.3, 3.4),
-        roofTileMat
-      );
-      rearPitch.rotation.x = -Math.PI / 2 + frontSlopeAngle;
-      rearPitch.position.set(0, 0.85, 0.85);
-      roofGroup.add(rearPitch);
-
-      // 2. 3D Convex Barrel Tile Courses (筒瓦垄) running down the front pitch
-      const numTileRows = 11;
-      const rowSpacing = (sh.width * 0.92) / (numTileRows - 1);
-
-      for (let r = 0; r < numTileRows; r++) {
-        const rx = -sh.width * 0.46 + r * rowSpacing;
-
-        // Convex barrel tile rib cylinder
-        const barrelRib = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.05, 0.06, frontSlopeLen - 0.2, 8, 1, false, 0, Math.PI),
-          terraRoofRidgeMat
-        );
-        barrelRib.rotation.x = Math.PI / 2 - frontSlopeAngle;
-        barrelRib.position.set(rx, 0.9, -1.95);
-        barrelRib.castShadow = true;
-        roofGroup.add(barrelRib);
-
-        // Circular Wadang drip medallion (瓦当) at the front eaves edge
-        const wadang = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.08, 0.08, 0.04, 12),
-          terraRoofRidgeMat
-        );
-        wadang.rotation.x = Math.PI / 2;
-        wadang.position.set(rx, 0.22, -3.5);
-        roofGroup.add(wadang);
-
-        const wadangFace = new THREE.Mesh(new THREE.CircleGeometry(0.065, 12), goldLeafMat);
-        wadangFace.rotation.y = Math.PI;
-        wadangFace.position.set(rx, 0.22, -3.525);
-        roofGroup.add(wadangFace);
-
-        // Pointed Drip Tile (滴水飞檐) between adjacent Wadangs
-        if (r < numTileRows - 1) {
-          const dripTile = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.1, 3), terraRoofRidgeMat);
-          dripTile.rotation.x = Math.PI;
-          dripTile.position.set(rx + rowSpacing / 2, 0.12, -3.48);
-          roofGroup.add(dripTile);
-        }
-
-        // Convex barrel tile rib & Wadang on rear pitch (+Z slope) for Bird's-Eye View fidelity
-        const rearBarrelRib = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.05, 0.06, 3.2, 8, 1, false, 0, Math.PI),
-          terraRoofRidgeMat
-        );
-        rearBarrelRib.rotation.x = Math.PI / 2 + frontSlopeAngle;
-        rearBarrelRib.position.set(rx, 0.9, 0.85);
-        roofGroup.add(rearBarrelRib);
+      // Both slopes meet the ridge at z=0 and reach the outside of the walls.
+      const roofRun = 3.43;
+      const roofPitch = 0.38;
+      const eaveY = 0.12;
+      const ridgeY = eaveY + roofRun * Math.tan(roofPitch);
+      for (const side of [-1, 1]) {
+        const slope = createClayTilePitch(sh.width - 0.08, roofRun, roofPitch, roofTileMat);
+        slope.rotation.y = side === 1 ? 0 : Math.PI;
+        slope.position.y = ridgeY;
+        roofGroup.add(slope);
       }
 
       // 3. Minnan Swept Ridge Beam & Stepped Gable Firewall Parapets (起翘屋脊与马头封火山墙)
@@ -2016,18 +1841,16 @@ export class World3DEnvironment {
         new THREE.BoxGeometry(sh.width + 0.4, 0.26, 0.36),
         terraRoofRidgeMat
       );
-      ridgeBeam.position.set(0, 1.55, -0.55);
+      ridgeBeam.position.set(0, ridgeY + 0.05, 0);
       roofGroup.add(ridgeBeam);
 
       // Stepped gable party-wall enclosures closing the triangular attic voids on left & right ends
       const gableShape = new THREE.Shape();
-      gableShape.moveTo(-3.45, 0);
-      gableShape.lineTo(2.45, 0);
-      gableShape.lineTo(2.45, 0.42);
-      gableShape.lineTo(1.25, 1.08);
-      gableShape.lineTo(-0.55, 1.72);
-      gableShape.lineTo(-2.15, 1.05);
-      gableShape.lineTo(-3.45, 0.38);
+      gableShape.moveTo(-roofRun, -0.18);
+      gableShape.lineTo(roofRun, -0.18);
+      gableShape.lineTo(roofRun, eaveY + 0.16);
+      gableShape.lineTo(0, ridgeY + 0.21);
+      gableShape.lineTo(-roofRun, eaveY + 0.16);
       gableShape.closePath();
       const gableGeo = new THREE.ExtrudeGeometry(gableShape, {
         depth: 0.18,
@@ -2044,7 +1867,7 @@ export class World3DEnvironment {
         roofGroup.add(gableWall);
 
         const gableCoping = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.44, 0.44), accentMat);
-        gableCoping.position.set(gx, 1.74, -0.55);
+        gableCoping.position.set(gx, ridgeY + 0.18, 0);
         roofGroup.add(gableCoping);
 
         const acroterion = new THREE.Mesh(
@@ -2052,41 +1875,30 @@ export class World3DEnvironment {
           goldLeafMat
         );
         acroterion.rotation.z = gx < 0 ? 0.3 : Math.PI - 0.3;
-        acroterion.position.set(gx, 2.02, -0.55);
+        acroterion.position.set(gx, ridgeY + 0.44, 0);
         roofGroup.add(acroterion);
       }
 
+      batchArchitecture(roofGroup);
       house.add(roofGroup);
 
       // -------------------------------------------------------------
       // F. Storefront Specific Props (各店特色器物)
       // -------------------------------------------------------------
       if (idx === 0) {
-        // 同德堂药行: Traditional Chinese Medicine Cabinet (百子柜) silhouette inside window
-        const medChest = new THREE.Mesh(
-          new THREE.BoxGeometry(1.6, 1.8, 0.18),
-          new THREE.MeshStandardMaterial({ color: 0x421b0e, roughness: 0.8 })
-        );
-        medChest.position.set(0.9, 1.1, -0.05);
-        house.add(medChest);
-
-        // Little brass drawer pulls
-        for (let row = 0; row < 5; row++) {
-          for (let col = 0; col < 4; col++) {
-            const pull = new THREE.Mesh(new THREE.SphereGeometry(0.02, 6, 6), goldLeafMat);
-            pull.position.set(0.35 + col * 0.36, 0.45 + row * 0.32, -0.15);
-            house.add(pull);
-          }
-        }
-
-        // Hanging Chinese medicinal red gourd
-        const gourdTop = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 8), new THREE.MeshStandardMaterial({ color: 0x991f17 }));
-        gourdTop.position.set(-1.1, 2.1, -1.5);
-        house.add(gourdTop);
-
-        const gourdBottom = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 8), new THREE.MeshStandardMaterial({ color: 0x991f17 }));
-        gourdBottom.position.set(-1.1, 1.94, -1.5);
-        house.add(gourdBottom);
+        // The dried double gourd is tied to an arcade joist by its narrow neck.
+        const gourd = new THREE.Mesh(new THREE.LatheGeometry([
+          new THREE.Vector2(0.012, 0), new THREE.Vector2(0.08, 0.023),
+          new THREE.Vector2(0.104, 0.085), new THREE.Vector2(0.095, 0.15),
+          new THREE.Vector2(0.043, 0.204), new THREE.Vector2(0.037, 0.227),
+          new THREE.Vector2(0.071, 0.269), new THREE.Vector2(0.065, 0.321),
+          new THREE.Vector2(0.022, 0.365), new THREE.Vector2(0.012, 0.40)
+        ], 14), new THREE.MeshStandardMaterial({ color: 0x9d603d, roughness: 0.69 }));
+        gourd.position.set(-1.42, 2.04, -1.5);
+        house.add(gourd);
+        const tie = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, 0.24, 5), woodTrimMat);
+        tie.position.set(-1.42, 2.54, -1.5);
+        house.add(tie);
       } else if (idx === 2) {
         // 南洋航运: Brass Ship's Bell & Marine Barometer
         const bell = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.22, 12), goldLeafMat);
@@ -2100,12 +1912,12 @@ export class World3DEnvironment {
         // Brass ship's barometer
         const barometer = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.05, 16), goldLeafMat);
         barometer.rotation.x = Math.PI / 2;
-        barometer.position.set(0.8, 1.7, -0.16);
+        barometer.position.set(-2.06, 1.72, -0.185);
         house.add(barometer);
       } else if (idx === 3) {
         // 合兴茶庄: Framed Peranakan Teakwood Tea-Caddy Display Cabinet (replaces floating plank!)
         const teaCabinet = new THREE.Group();
-        teaCabinet.position.set(1.52, 1.52, -0.15);
+        teaCabinet.position.set(2.25, 1.52, -0.15);
 
         const cabBack = new THREE.Mesh(new THREE.BoxGeometry(1.16, 1.02, 0.04), woodTrimMat);
         teaCabinet.add(cabBack);
@@ -2146,12 +1958,16 @@ export class World3DEnvironment {
         house.add(teaCabinet);
       }
 
+      // Keep the live hinges, swinging lights and the raycast floor independent.
+      house.remove(bannerGroup, blindGroup, lanternPivot);
+      batchArchitecture(house, [arcadeFloor, shop.floor]);
+      house.add(bannerGroup, blindGroup, lanternPivot);
       shophouseGroup.add(house);
     });
 
     // Procedural Spice Arcade Props under Guan Huat Spice arcade at (-6.20, 1.20, 14.00)
     const spiceArcadeSpot = new THREE.Group();
-    spiceArcadeSpot.position.set(-6.20, 0.1, -1.5); // Local to shophouseGroup (World: -6.20, 1.20, 14.00)
+    spiceArcadeSpot.position.set(visits["guan-huat"].x + 2.05, 0.2, -0.96);
 
     const burlapMat = new THREE.MeshStandardMaterial({ color: 0x9c8159, roughness: 0.95 });
     const spiceWoodMat = new THREE.MeshStandardMaterial({ color: 0x543c28, roughness: 0.8 });
@@ -2197,6 +2013,25 @@ export class World3DEnvironment {
     scaleBeam.position.set(0.0, 0.62, 0.5);
     spiceArcadeSpot.add(scaleBeam);
 
+    // Two suspended pans leave the purpose of the tabletop balance visible at eye level.
+    for (const side of [-1, 1]) {
+      const panX = side * 0.185;
+      const pan = new THREE.Mesh(new THREE.LatheGeometry([
+        new THREE.Vector2(0.012, 0), new THREE.Vector2(0.075, 0.014), new THREE.Vector2(0.09, 0.032)
+      ], 12), brassMat);
+      pan.position.set(panX, 0.42, 0.5);
+      spiceArcadeSpot.add(pan);
+      for (let k = 0; k < 3; k++) {
+        const a = k * Math.PI * 2 / 3;
+        const from = new THREE.Vector3(panX, 0.61, 0.5);
+        const to = new THREE.Vector3(panX + Math.sin(a) * 0.085, 0.451, 0.5 + Math.cos(a) * 0.085);
+        const wire = new THREE.Mesh(new THREE.CylinderGeometry(0.0035, 0.0035, from.distanceTo(to), 4), brassMat);
+        wire.position.lerpVectors(from, to, 0.5);
+        wire.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), from.sub(to).normalize());
+        spiceArcadeSpot.add(wire);
+      }
+    }
+    batchArchitecture(spiceArcadeSpot);
     shophouseGroup.add(spiceArcadeSpot);
 
     // --------------------------------------------------------------
@@ -2207,19 +2042,15 @@ export class World3DEnvironment {
 
     // 4.1 Quayside Outdoor Dining: Striped Parasols & Bistro Tables
     const parasolColors = [0xbf3b3b, 0x2e6648];
-    const parasolPositions = [[-11, 10.5], [4, 10.5]];
+    const parasolPositions = [[-15.7, quay.marketZ - 8.4], [9.8, quay.marketZ - 7.6]];
 
     parasolPositions.forEach(([px, pz], i) => {
       const cafeSpot = new THREE.Group();
-      cafeSpot.position.set(px, 0, pz); // World coordinates: (px, 1.0, 10.5)
+      cafeSpot.position.set(px, 0, pz);
 
       // Striped umbrella canopy with shadow casting
-      const canopy = new THREE.Mesh(
-        new THREE.ConeGeometry(1.6, 0.7, 16),
-        new THREE.MeshStandardMaterial({ color: parasolColors[i], roughness: 0.65 })
-      );
-      canopy.position.y = 2.4;
-      canopy.castShadow = true;
+      const canopy = createCafeParasol(parasolColors[i]);
+      canopy.position.y = 2.38;
       this.parasolCanopies.push(canopy);
       cafeSpot.add(canopy);
 
@@ -2329,13 +2160,10 @@ export class World3DEnvironment {
     const planterMat = new THREE.MeshStandardMaterial({ color: 0x4a3224, roughness: 0.82 });
     const planterTrimMat = new THREE.MeshStandardMaterial({ color: 0x6b4832, roughness: 0.72 });
     const soilMat = new THREE.MeshStandardMaterial({ color: 0x261a12, roughness: 0.95 });
-    const leafMat = new THREE.MeshStandardMaterial({ color: 0x24522a, roughness: 0.75 });
-    const flowerMat = new THREE.MeshStandardMaterial({ color: 0xd8296a, roughness: 0.55 });
-    const coralFlowerMat = new THREE.MeshStandardMaterial({ color: 0xf04878, roughness: 0.5 });
-
-    for (const bx of [-8.5, -1.5, 7.5]) {
+    const windowBoxFlowers = createBougainvillea(1911);
+    for (const bx of [-13.2, 8.1]) {
       const planterGroup = new THREE.Group();
-      planterGroup.position.set(bx, 0, 9.8);
+      planterGroup.position.set(bx, 0, quay.marketZ - 6.5);
 
       const planterBox = new THREE.Mesh(new THREE.BoxGeometry(1.76, 0.46, 0.56), planterMat);
       planterBox.position.y = 0.23;
@@ -2354,29 +2182,10 @@ export class World3DEnvironment {
       const shrubGroup = new THREE.Group();
       shrubGroup.position.y = 0.52;
 
-      for (let f = 0; f < 5; f++) {
-        const fx = -0.64 + f * 0.32;
-        const leafMound = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8), leafMat);
-        leafMound.scale.set(1.15, 0.85, 1.05);
-        leafMound.position.set(fx, 0.08 + (f % 2) * 0.05, (f % 2 === 0 ? 0.04 : -0.04));
-        leafMound.castShadow = true;
-        shrubGroup.add(leafMound);
-
-        // Multi-bract bougainvillea bloom crowns
-        for (let b = 0; b < 3; b++) {
-          const bract = new THREE.Mesh(
-            new THREE.SphereGeometry(0.11, 8, 6),
-            (f + b) % 2 === 0 ? flowerMat : coralFlowerMat
-          );
-          bract.scale.set(1.25, 0.78, 1.15);
-          bract.position.set(
-            fx + (b - 1) * 0.09,
-            0.22 + (b % 2) * 0.06,
-            (b % 2 === 0 ? 0.08 : -0.06)
-          );
-          shrubGroup.add(bract);
-        }
-      }
+      const spray = windowBoxFlowers.clone();
+      spray.scale.set(0.98, 0.79, 0.44);
+      spray.rotation.y = bx > 0 ? 0.15 : -0.14;
+      shrubGroup.add(spray);
 
       this.floweringBushes.push(shrubGroup);
       planterGroup.add(shrubGroup);
@@ -2384,13 +2193,31 @@ export class World3DEnvironment {
     }
 
     // 4.3 Overhead Festive String Lights (挂饰暖黄小灯串)
-    const bulbMat = new THREE.MeshBasicMaterial({ color: 0xffe085 });
-    for (let x = -13; x <= 8; x += 1.8) {
-      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 8), bulbMat);
-      const sag = Math.sin((x + 13) / 21 * Math.PI) * 0.4;
-      bulb.position.set(x, 3.4 - sag, 11.2); // World Z = 11.2, World Y = 4.4 - sag
-      this.stringLightGlows.push(bulb);
-      quaysideGroup.add(bulb);
+    const wireMaterial = new THREE.MeshStandardMaterial({ color: 0x453d31, roughness: 0.84 });
+    const bulbMaterial = new THREE.MeshStandardMaterial({
+      color: 0xf0dfb9, emissive: 0xffc97a, emissiveIntensity: 0.38, roughness: 0.48
+    });
+    const cordZ = quay.marketZ - 3.28;
+    for (const sh of shophouses) {
+      const start = sh.x - sh.width / 2;
+      const end = sh.x + sh.width / 2;
+      const span = end - start;
+      const height = (t: number) => 2.6 - 0.74 * t * (1 - t);
+      const cord = new THREE.QuadraticBezierCurve3(
+        new THREE.Vector3(start, height(0), cordZ),
+        new THREE.Vector3((start + end) / 2, 2.23, cordZ),
+        new THREE.Vector3(end, height(1), cordZ)
+      );
+      quaysideGroup.add(new THREE.Mesh(new THREE.TubeGeometry(cord, 10, 0.009, 5, false), wireMaterial));
+      for (const t of [0.25, 0.50, 0.75]) {
+        const socket = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.026, 0.054, 8), wireMaterial);
+        socket.position.set(start + span * t, height(t) - 0.025, cordZ);
+        quaysideGroup.add(socket);
+        const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.046, 10, 8), bulbMaterial);
+        bulb.scale.y = 1.22;
+        bulb.position.set(socket.position.x, height(t) - 0.088, cordZ);
+        quaysideGroup.add(bulb);
+      }
     }
 
     this.root.add(quaysideGroup);
@@ -2426,7 +2253,7 @@ export class World3DEnvironment {
     /* 5.1 19th-Century Vintage Rickshaw (老式双轮人力黄包车)          */
     /* ============================================================== */
     const rickshaw = new THREE.Group();
-    rickshaw.position.set(-8.6, 1.0, 11.6);
+    rickshaw.position.set(-18, 1, quay.southWater + 10.9);
     rickshaw.rotation.y = 0.28;
 
     // A. Spoked Wooden Wheels with Iron Banding (左右大车轮)
@@ -2582,7 +2409,7 @@ export class World3DEnvironment {
     /* 5.2 Heavy Two-Wheeled Dock Cargo Handcart (南洋码头双轮重型木推车) */
     /* ============================================================== */
     const cart = new THREE.Group();
-    cart.position.set(-4.2, 1.0, -2.6);
+    cart.position.set(13.3, 1, -5.1);
     cart.rotation.y = -0.45;
 
     const cartWheelRadius = 0.44;
@@ -2672,11 +2499,11 @@ export class World3DEnvironment {
 
     // 5.3 Stacked Vintage Tea Crates near River Pier
     const crateConfigs = [
-      { pos: [-3.8, 1.4, -3.2], size: [0.9, 0.7, 0.9], rot: 0.1 },
-      { pos: [-4.0, 2.05, -3.1], size: [0.8, 0.6, 0.8], rot: -0.15 },
-      { pos: [-4.8, 1.35, -3.3], size: [0.85, 0.65, 0.85], rot: 0.05 },
-      { pos: [10.5, 1.4, -2.4], size: [0.9, 0.7, 0.9], rot: 0.2 },
-      { pos: [11.3, 1.35, -2.3], size: [0.8, 0.6, 0.8], rot: -0.1 }
+      { pos: [15.4, 1.35, -4.3], size: [0.9, 0.7, 0.9], rot: 0.1 },
+      { pos: [15.5, 2, -4.3], size: [0.8, 0.6, 0.8], rot: -0.15 },
+      { pos: [16.5, 1.325, -4.3], size: [0.85, 0.65, 0.85], rot: 0.05 },
+      { pos: [11.7, 1.35, -3.9], size: [0.9, 0.7, 0.9], rot: 0.2 },
+      { pos: [12.7, 1.3, -4], size: [0.8, 0.6, 0.8], rot: -0.1 }
     ];
 
     crateConfigs.forEach((cfg) => {
@@ -2699,7 +2526,7 @@ export class World3DEnvironment {
     /*     (同德堂门前传统晾药竹架与手工竹编药匾)                     */
     /* ============================================================== */
     const herbalRack = new THREE.Group();
-    herbalRack.position.set(-14.2, 1.0, 12.2);
+    herbalRack.position.set(-14.2, 1, quay.marketZ - 4.1);
     herbalRack.rotation.y = 0.15;
 
     // A-frame lashed bamboo supports (左右A字竹立架)
@@ -2801,8 +2628,8 @@ export class World3DEnvironment {
     /*     (源发号特选香料重叠麻袋堆)                                 */
     /* ============================================================== */
     const sackClusters = [
-      { root: [-6.8, 1.0, 12.0], rot: 0.1 },
-      { root: [-5.6, 1.25, -2.8], rot: -0.3 }
+      { root: [-7.8, 1, quay.marketZ - 3.5], rot: 0.1 },
+      { root: [15.3, 1, -5.55], rot: -0.3 }
     ];
 
     sackClusters.forEach((cluster) => {
@@ -2850,7 +2677,7 @@ export class World3DEnvironment {
     /* 5.5 Vintage Roadster Bicycle (老式二八大杠加重脚踏车)           */
     /* ============================================================== */
     const bicycle = new THREE.Group();
-    bicycle.position.set(-0.85, 1.0, 12.5);
+    bicycle.position.set(-2.1, 1, quay.marketZ - 3.4);
     bicycle.rotation.set(0.08, 0.35, 0.12);
 
     const bikeFrameMat = new THREE.MeshStandardMaterial({ color: 0x14181a, roughness: 0.35, metalness: 0.85 });
@@ -2954,8 +2781,8 @@ export class World3DEnvironment {
     /* 5.6 Traditional Terracotta Dragon Water Jars (浮雕龙纹储水大陶缸) */
     /* ============================================================== */
     const waterJarPositions = [
-      [-10.8, 1.0, 12.3],
-      [3.8, 1.0, 12.4]
+      [-10.8, 1, quay.marketZ - 3.55],
+      [4.2, 1, quay.marketZ - 3.45]
     ];
 
     waterJarPositions.forEach(([jx, jy, jz]) => {
@@ -3006,7 +2833,7 @@ export class World3DEnvironment {
     /* 5.7 Dockside Capstan Winch & Admiralty Anchor (码头铸铁绞盘与铁锚) */
     /* ============================================================== */
     const winchGroup = new THREE.Group();
-    winchGroup.position.set(5.8, 1.25, -2.8);
+    winchGroup.position.set(17.9, 1.0, -2.2);
 
     const capstanBase = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.54, 0.16, 16), ironMat);
     capstanBase.position.y = 0.08;
@@ -3124,6 +2951,9 @@ export class World3DEnvironment {
 
     tradeGroup.add(telescopeGroup);
 
+    for (const prop of tradeGroup.children) {
+      if (prop instanceof THREE.Group) batchArchitecture(prop);
+    }
     this.root.add(tradeGroup);
   }
 
@@ -3133,13 +2963,10 @@ export class World3DEnvironment {
   /* -------------------------------------------------------------- */
   private buildColonialMuseum() {
     const museum = new THREE.Group();
-    museum.position.set(-20, 1.0, -14);
+    museum.position.set(visits.museum.x, 1, -19);
 
     // Neoclassical architectural materials (warm ivory colonial stucco, free of river algae)
-    const ashlarTex = getColonialStuccoTexture();
-    ashlarTex.wrapS = THREE.RepeatWrapping;
-    ashlarTex.wrapT = THREE.RepeatWrapping;
-    ashlarTex.repeat.set(4, 2);
+    const ashlarTex = repeatMasonry(getColonialStuccoTexture(), 4, 2);
     const ashlarStoneMat = new THREE.MeshStandardMaterial({
       color: 0xf7f2e7,
       map: ashlarTex,
@@ -3147,20 +2974,37 @@ export class World3DEnvironment {
       metalness: 0.04
     });
 
-    const rusticatedTex = getColonialStuccoTexture();
-    rusticatedTex.wrapS = THREE.RepeatWrapping;
-    rusticatedTex.wrapT = THREE.RepeatWrapping;
-    rusticatedTex.repeat.set(6, 1);
+    const rusticatedTex = repeatMasonry(getColonialStuccoTexture(), 6, 1);
     const rusticatedMat = new THREE.MeshStandardMaterial({
       color: 0xebe2d0,
       map: rusticatedTex,
       roughness: 0.80,
       metalness: 0.04
     });
-    const colMat = new THREE.MeshStandardMaterial({ color: 0xf4eedf, roughness: 0.48 });
-    const copperRoofMat = new THREE.MeshStandardMaterial({ color: 0x2e665a, roughness: 0.48, metalness: 0.35 });
+    const colMat = new THREE.MeshStandardMaterial({
+      color: 0xe7dfce,
+      map: getSurfaceFinish("limestone"),
+      bumpMap: getSurfaceFinish("limestone"),
+      bumpScale: 0.014,
+      roughness: 0.73
+    });
+    const copperRoofMat = new THREE.MeshStandardMaterial({
+      color: 0x48857a,
+      map: getSurfaceFinish("brass"),
+      roughnessMap: getSurfaceFinish("brass"),
+      roughness: 0.65,
+      metalness: 0.44
+    });
     const copperRibMat = new THREE.MeshStandardMaterial({ color: 0x1e4a41, roughness: 0.4, metalness: 0.55 });
-    const windowMat = new THREE.MeshBasicMaterial({ color: 0xffd27d });
+    const windowMat = new THREE.MeshStandardMaterial({
+      map: getGalleryGlassTexture(),
+      color: 0xdbe5da,
+      emissive: 0x30251a,
+      emissiveIntensity: 0.26,
+      metalness: 0.15,
+      roughness: 0.24
+    });
+    const lampGlass = new THREE.MeshBasicMaterial({ color: 0xe3c78f });
     const goldOrnamentMat = new THREE.MeshStandardMaterial({
       color: 0xe6be48,
       emissive: 0x3b2808,
@@ -3318,6 +3162,7 @@ export class World3DEnvironment {
         }
       }
 
+      batchArchitecture(wingGroup);
       museum.add(wingGroup);
     }
 
@@ -3538,6 +3383,7 @@ export class World3DEnvironment {
     const apexUrn = createTopiaryUrn(0.85);
     apexUrn.position.set(0, 8.38, 0.98);
     porticoGroup.add(apexUrn);
+    batchArchitecture(porticoGroup);
 
     /* ============================================================== */
     /* 6.3 Double-Tiered Octagonal Drum & Verdigris Ribbed Dome       */
@@ -3605,7 +3451,7 @@ export class World3DEnvironment {
     }
 
     // Interior Golden Lantern Glow inside Cupola
-    const cupolaGlow = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.85, 12), windowMat);
+    const cupolaGlow = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.85, 12), lampGlass);
     cupolaGlow.position.y = 14.0;
     museum.add(cupolaGlow);
 
@@ -3678,6 +3524,7 @@ export class World3DEnvironment {
         balustradeGroup.add(urn);
       }
 
+      batchArchitecture(balustradeGroup);
       museum.add(balustradeGroup);
     }
 
@@ -3700,7 +3547,7 @@ export class World3DEnvironment {
     portalGroup.add(portalCornice);
 
     // Warm interior foyer glow behind transom & glazed upper door panels
-    const doorGlowBackdrop = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 4.3), windowMat);
+    const doorGlowBackdrop = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 4.3), lampGlass);
     doorGlowBackdrop.position.set(0, 2.55, -0.02);
     portalGroup.add(doorGlowBackdrop);
 
@@ -3773,6 +3620,7 @@ export class World3DEnvironment {
     astragal.position.set(0, 1.98, 0.04);
     portalGroup.add(astragal);
 
+    batchArchitecture(portalGroup);
     museum.add(portalGroup);
 
     /* ============================================================== */
@@ -3798,7 +3646,7 @@ export class World3DEnvironment {
         arm.rotation.z = armSide * 0.6;
         yardLamp.add(arm);
 
-        const lantern = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.12, 0.38, 4), windowMat);
+        const lantern = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.12, 0.38, 4), lampGlass);
         lantern.position.set(armSide * 0.55, 3.0, 0);
         yardLamp.add(lantern);
       }
@@ -3913,6 +3761,7 @@ export class World3DEnvironment {
     };
     this.landmarkCueRecords.push(this.museumCue);
 
+    batchArchitecture(museum, [beaconStar, beaconRing, secondaryRing, ...this.walkableMeshes]);
     this.root.add(museum);
   }
 
@@ -3995,16 +3844,17 @@ export class World3DEnvironment {
 
   private buildBadangMegalith() {
     const megalithGroup = new THREE.Group();
-    megalithGroup.position.set(-6, 1.0, -8);
+    megalithGroup.position.set(visits["badang-stone"].x, 1, -10.9);
+    megalithGroup.scale.setScalar(0.76);
 
     // Weathered Altar Materials
     const foundationMat = new THREE.MeshStandardMaterial({ color: 0x2e2720, roughness: 0.92 });
     const carvedBasaltMat = new THREE.MeshStandardMaterial({ color: 0x3d352b, roughness: 0.82 });
+    const rock = getStoneTextures();
     const stoneMat = new THREE.MeshStandardMaterial({
-      map: getMegalithRuneTexture(),
-      roughness: 0.82,
-      metalness: 0.18
+      map: rock.diffuse, bumpMap: rock.bump, bumpScale: 0.046, color: 0xf6eedf, roughness: 0.88
     });
+    const fractureMat = new THREE.MeshStandardMaterial({ map: rock.sides, color: 0xb9a189, roughness: 0.96 });
     const goldVeinMat = new THREE.MeshStandardMaterial({
       color: 0xd8a846,
       roughness: 0.30,
@@ -4155,27 +4005,20 @@ export class World3DEnvironment {
       megalithGroup.add(makaraGroup);
     }
 
-    // 7.2 Three Majestic Fractured Monolith Shards (巴当神力裂解三大砂岩巨柱 - 真实地质断裂面与金缮嵌金)
-    const shardConfigs = [
-      { w: 1.45, h: 3.25, d: 1.35, slant: 0.35, seed: 1.2, pos: [-0.95, 2.02, 0.1], rot: [0.08, 0.42, -0.1] },
-      { w: 1.30, h: 2.75, d: 1.20, slant: -0.42, seed: 2.7, pos: [0.75, 1.80, -0.55], rot: [-0.12, 1.15, 0.12] },
-      { w: 1.15, h: 2.45, d: 1.30, slant: 0.28, seed: 4.1, pos: [0.55, 1.65, 0.85], rot: [0.15, -0.78, -0.06] }
-    ];
-
-    shardConfigs.forEach((sc) => {
-      const shardGroup = new THREE.Group();
-      shardGroup.position.set(sc.pos[0], sc.pos[1], sc.pos[2]);
-      shardGroup.rotation.set(sc.rot[0], sc.rot[1], sc.rot[2]);
-
-      // Chiseled natural faceted monolith body (inlaid golden Sanskrit markings on stone face)
-      const monolithGeo = this.createChiseledMonolithGeometry(sc.w, sc.h, sc.d, sc.slant, sc.seed);
-      const shardMesh = new THREE.Mesh(monolithGeo, stoneMat);
-      shardMesh.castShadow = true;
-      shardMesh.receiveShadow = true;
-      shardGroup.add(shardMesh);
-
-      megalithGroup.add(shardGroup);
-    });
+    const stele = new THREE.Group();
+    stele.position.y = 2.44;
+    stele.scale.setScalar(1.28);
+    for (let i = 0; i < stoneCenters.length; i++) {
+      const fragment = new THREE.Mesh(createStoneFragment(i), [stoneMat, fractureMat]);
+      fragment.castShadow = fragment.receiveShadow = true;
+      stele.add(fragment);
+      this.megalithPieces.push(fragment);
+    }
+    for (const fault of [0, 1]) {
+      this.repairedSeams.add(new THREE.Mesh(createRepairSeam(fault, false), goldVeinMat));
+    }
+    stele.add(this.repairedSeams);
+    megalithGroup.add(stele);
 
     // 7.3 Levitating Chiseled Fractured Runic Stone Shards (真实斜切多面体玄武岩符文悬石残片)
     for (let f = 0; f < 6; f++) {
@@ -4277,6 +4120,7 @@ export class World3DEnvironment {
     };
     this.landmarkCueRecords.push(this.badangCue);
 
+    batchArchitecture(megalithGroup, [beaconStar, beaconRing, runeCircleOuter, runeCircleInner, this.repairedSeams, ...this.megalithPieces]);
     this.root.add(megalithGroup);
   }
 
@@ -4285,7 +4129,8 @@ export class World3DEnvironment {
   /* -------------------------------------------------------------- */
   private buildAncientPlaqueAltar() {
     const altarGroup = new THREE.Group();
-    altarGroup.position.set(9, 1.0, -8);
+    altarGroup.position.set(visits["rune-plaque"].x, 1, -15.5);
+    altarGroup.scale.setScalar(0.84);
 
     // Materials
     const sumeruStoneMat = new THREE.MeshStandardMaterial({ color: 0x3a3328, roughness: 0.78 });
@@ -4630,6 +4475,7 @@ export class World3DEnvironment {
     };
     this.landmarkCueRecords.push(this.runeCue);
 
+    batchArchitecture(altarGroup, [beaconStar, beaconRing]);
     this.root.add(altarGroup);
   }
 
@@ -4638,7 +4484,8 @@ export class World3DEnvironment {
   /* -------------------------------------------------------------- */
   private buildHarborGate() {
     const gateGroup = new THREE.Group();
-    gateGroup.position.set(18, 1.0, 3.0);
+    gateGroup.position.set(visits["harbor-seal"].x, 1, -11.5);
+    gateGroup.rotation.y = Math.PI / 2;
 
     // Architectural & Horological Materials
     const ashlarFortMat = new THREE.MeshStandardMaterial({
@@ -4909,6 +4756,7 @@ export class World3DEnvironment {
     };
     this.landmarkCueRecords.push(this.harborCue);
 
+    batchArchitecture(gateGroup, [beaconStar, beaconRing, secondaryRing, ...this.harborGears]);
     this.root.add(gateGroup);
   }
 
@@ -4917,7 +4765,8 @@ export class World3DEnvironment {
   /* -------------------------------------------------------------- */
   private buildSpiritGateway() {
     const portalGroup = new THREE.Group();
-    portalGroup.position.set(-14, 1.0, 16);
+    portalGroup.position.set(visits["spirit-chime"].x, 1, quay.southWater + 12);
+    portalGroup.rotation.y = Math.PI;
 
     // Materials
     const granitePlinthMat = new THREE.MeshStandardMaterial({ color: 0x2d3432, roughness: 0.85 });
@@ -5133,160 +4982,75 @@ export class World3DEnvironment {
     };
     this.landmarkCueRecords.push(this.spiritCue);
 
+    batchArchitecture(portalGroup, [beaconStar, beaconRing, ...this.portalChimes.map(entry => entry.chime)]);
     this.root.add(portalGroup);
   }
 /* 11. Merlion Fountain Statue (鱼尾狮喷泉圣像 - 雕塑级手雕重构)    */
   /* -------------------------------------------------------------- */
   private buildMerlionStatue() {
     const merlionGroup = new THREE.Group();
-    merlionGroup.position.set(16, 1.0, -10);
+    merlionGroup.position.copy(visits.merlion);
+    merlionGroup.name = "merlionFountain";
+    merlionGroup.position.y += merlionMount;
+    merlionGroup.scale.setScalar(merlionScale);
+    const sculpture = new THREE.Group();
+    sculpture.name = "merlionSculpture";
+    merlionGroup.add(sculpture);
 
     // Warm artisanal limestone & granite materials
     const stoneMat = new THREE.MeshStandardMaterial({
-      color: 0xedeae1,
-      roughness: 0.52,
+      color: 0xe3e0d5,
+      map: getSurfaceFinish("limestone"),
+      bumpMap: getSurfaceFinish("limestone"),
+      bumpScale: 0.018,
+      roughness: 0.77,
       metalness: 0.05
     });
     const darkStoneMat = new THREE.MeshStandardMaterial({
-      color: 0xbdb7a9,
-      roughness: 0.72
+      color: 0xbcb7a9,
+      map: getSurfaceFinish("limestone"),
+      roughness: 0.83
     });
-    const mouthInteriorMat = new THREE.MeshStandardMaterial({
-      color: 0x2b1515,
-      roughness: 0.85
+    const sill = new THREE.Mesh(new THREE.CylinderGeometry(2.10, 2.12, merlionMount / merlionScale, 80), darkStoneMat);
+    sill.position.set(0, -merlionMount / (2 * merlionScale), -0.07);
+    sill.scale.z = 1.20;
+    sill.receiveShadow = true;
+    merlionGroup.add(sill);
+
+    const mosaic = waveMosaicTexture();
+    const waveMaterial = new THREE.MeshStandardMaterial({
+      vertexColors: true, map: mosaic, bumpMap: mosaic,
+      bumpScale: 0.003, roughness: 0.72
     });
-    const fangMat = new THREE.MeshStandardMaterial({
-      color: 0xfffff5,
-      roughness: 0.28
-    });
-    const eyeMat = new THREE.MeshStandardMaterial({
-      color: 0x1f1914,
-      roughness: 0.2,
-      metalness: 0.6
-    });
+    const waves = new THREE.Mesh(createWaveSeat(), waveMaterial);
+    waves.castShadow = waves.receiveShadow = true;
+    sculpture.add(waves);
 
-    /* ============================================================== */
-    /* 11.1 Tiered Octagonal Wave Plinth with Surging Breaker Volutes  */
-    /* ============================================================== */
-    // Outer Viewing Terrace & Classical Balustrade Posts
-    const viewingTerrace = new THREE.Mesh(new THREE.CylinderGeometry(3.25, 3.48, 0.18, 8), darkStoneMat);
-    viewingTerrace.position.y = 0.09;
-    viewingTerrace.receiveShadow = true;
-    merlionGroup.add(viewingTerrace);
+    // A small tilted bronze label on the landward side leaves the mosaic visible.
+    const plaque = new THREE.Group();
+    plaque.position.set(-1.58, .43, -2.05);
+    plaque.rotation.y = -2.68;
+    const stand = new THREE.Mesh(new THREE.BoxGeometry(.075,.48,.075), darkStoneMat);
+    stand.position.y = -.20;
+    plaque.add(stand);
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(.56,.31,.032), darkStoneMat);
+    plate.rotation.x = -.40;
+    plaque.add(plate);
+    const face = new THREE.Mesh(new THREE.PlaneGeometry(.535,.281), new THREE.MeshStandardMaterial({
+      map: getMerlionPlaqueTexture(), roughness: .55, metalness: .27
+    }));
+    face.position.set(0,.008,.018);
+    face.rotation.x = plate.rotation.x;
+    plaque.add(face);
+    merlionGroup.add(plaque);
 
-    for (let bp = 0; bp < 8; bp++) {
-      // Leave the riverward (+Z) spouting arc open for clear fountain cascade view
-      if (bp === 1 || bp === 2) continue;
-      const bAng = (bp / 8) * Math.PI * 2 + Math.PI / 8;
-      const bx = Math.cos(bAng) * 3.12;
-      const bz = Math.sin(bAng) * 3.12;
-      const bPost = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.10, 0.52, 8), stoneMat);
-      bPost.position.set(bx, 0.42, bz);
-      bPost.castShadow = true;
-      merlionGroup.add(bPost);
-
-      const bCap = new THREE.Mesh(new THREE.SphereGeometry(0.095, 8, 8), darkStoneMat);
-      bCap.position.set(bx, 0.72, bz);
-      merlionGroup.add(bCap);
-    }
-
-    // Tier 1 Base: Stepped octagonal granite plinth
-    const plinthTier1 = new THREE.Mesh(new THREE.CylinderGeometry(2.7, 2.95, 0.4, 8), darkStoneMat);
-    plinthTier1.position.y = 0.2;
-    plinthTier1.receiveShadow = true;
-    merlionGroup.add(plinthTier1);
-
-    // Tier 2 Mid: Octagonal pedestal with carved stone rustication
-    const plinthTier2 = new THREE.Mesh(new THREE.CylinderGeometry(2.35, 2.6, 0.65, 8), stoneMat);
-    plinthTier2.position.y = 0.7;
-    plinthTier2.receiveShadow = true;
-    plinthTier2.castShadow = true;
-    merlionGroup.add(plinthTier2);
-
-    // Historical Commemorative Plaque on front face (+Z direction)
-    const plaqueBack = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.72, 0.08), darkStoneMat);
-    plaqueBack.position.set(0, 0.7, 2.45);
-    merlionGroup.add(plaqueBack);
-
-    const plaqueFace = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.3, 0.64),
-      new THREE.MeshStandardMaterial({
-        map: getMerlionPlaqueTexture(),
-        roughness: 0.4,
-        metalness: 0.5
-      })
-    );
-    plaqueFace.position.set(0, 0.7, 2.5);
-    merlionGroup.add(plaqueFace);
-
-    // Tier 3 Cap: Upper pedestal cornice with torus edge molding
-    const plinthTier3 = new THREE.Mesh(new THREE.CylinderGeometry(2.0, 2.22, 0.3, 8), darkStoneMat);
-    plinthTier3.position.y = 1.15;
-    merlionGroup.add(plinthTier3);
-
-    const torusRim = new THREE.Mesh(new THREE.TorusGeometry(2.05, 0.09, 8, 32), stoneMat);
-    torusRim.rotation.x = Math.PI / 2;
-    torusRim.position.y = 1.28;
-    merlionGroup.add(torusRim);
-
-    // 8 Surging Ocean Wave Scroll Volutes (浪花卷浪) encircling the plinth
-    const waveShape = new THREE.Shape();
-    waveShape.moveTo(0, 0);
-    waveShape.quadraticCurveTo(0.2, 0.05, 0.35, 0.25);
-    waveShape.quadraticCurveTo(0.48, 0.55, 0.32, 0.72);
-    waveShape.quadraticCurveTo(0.18, 0.82, 0.1, 0.68);
-    waveShape.quadraticCurveTo(0.22, 0.54, 0.22, 0.36);
-    waveShape.quadraticCurveTo(0.12, 0.18, 0, 0);
-    const waveGeo = new THREE.ExtrudeGeometry(waveShape, {
-      depth: 0.16,
-      bevelEnabled: true,
-      bevelThickness: 0.04,
-      bevelSize: 0.04,
-      bevelSegments: 2
-    });
-
-    for (let i = 0; i < 8; i++) {
-      const angle = i * (Math.PI / 4) + Math.PI / 8;
-      const waveMesh = new THREE.Mesh(waveGeo, stoneMat);
-      const r = 2.18;
-      waveMesh.position.set(Math.cos(angle) * r, 0.5, Math.sin(angle) * r);
-      waveMesh.rotation.y = -angle + Math.PI / 2;
-      waveMesh.scale.set(1.2, 1.1, 1.2);
-      waveMesh.castShadow = true;
-      merlionGroup.add(waveMesh);
-    }
-
-    /* ============================================================== */
-    /* 11.2 Heroic S-Curve Lofted Merlion Body, Tail Fluke & Scales   */
-    /* ============================================================== */
     const bodyRoot = new THREE.Group();
-    bodyRoot.position.set(0, 0, 0);
-    merlionGroup.add(bodyRoot);
-
-    // Sculpted Multi-Tiered Undulating Wave Surge Collar around the Coiled Tail Base (replaces egg spheres!)
-    for (let ring = 0; ring < 2; ring++) {
-      const waveGeo = new THREE.CylinderGeometry(1.22 + ring * 0.28, 1.48 + ring * 0.30, 0.26 - ring * 0.05, 36);
-      const wPos = waveGeo.attributes.position;
-      for (let i = 0; i < wPos.count; i++) {
-        const vx = wPos.getX(i);
-        const vy = wPos.getY(i);
-        const vz = wPos.getZ(i);
-        const ang = Math.atan2(vz, vx);
-        const ripple = vy > 0 ? 0.09 * Math.sin(ang * 7 + ring * 1.4) + 0.04 * Math.cos(ang * 11) : 0;
-        wPos.setXYZ(i, vx * (1 + 0.05 * Math.cos(ang * 5)), vy + ripple, vz * (1 + 0.05 * Math.sin(ang * 5)));
-      }
-      waveGeo.computeVertexNormals();
-      const waveCollar = new THREE.Mesh(waveGeo, ring === 0 ? stoneMat : darkStoneMat);
-      waveCollar.position.set(0, 1.42 - ring * 0.12, -0.22);
-      waveCollar.castShadow = true;
-      waveCollar.receiveShadow = true;
-      bodyRoot.add(waveCollar);
-    }
+    sculpture.add(bodyRoot);
 
     // Authentic Lim Nang Seng S-Curve Merlion Spine: coiled tail (-Z) -> athletic waist -> proud thrust-forward lion chest (+Z) -> regal neck
     const merlionSpine = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0, 1.32, -0.82),
-      new THREE.Vector3(0, 1.72, -0.46),
+      new THREE.Vector3(0, 0.78, -0.30),
+      new THREE.Vector3(0, 1.62, -0.46),
       new THREE.Vector3(0, 2.42, -0.02),
       new THREE.Vector3(0, 3.26, 0.36),
       new THREE.Vector3(0, 4.08, 0.42),
@@ -5312,10 +5076,10 @@ export class World3DEnvironment {
       forwardAxis.crossVectors(rightAxis, tangent).normalize();
 
       // Athletic Merlion silhouette: flared wave-mounted tail base -> slender fish waist -> broad lion chest -> muscular neck
-      const waistPinch = Math.exp(-Math.pow((v - 0.34) / 0.18, 2)) * 0.18;
-      const chestPectoralSwell = Math.exp(-Math.pow((v - 0.68) / 0.17, 2)) * 0.24;
+      const waistPinch = Math.exp(-Math.pow((v - 0.34) / 0.18, 2)) * 0.078;
+      const chestPectoralSwell = Math.exp(-Math.pow((v - 0.68) / 0.17, 2)) * 0.12;
       const baseR =
-        1.16 * Math.pow(1 - v, 2.4) +
+        0.48 * Math.pow(1 - v, 2.4) +
         0.74 * 3 * v * Math.pow(1 - v, 2) +
         0.82 * 3 * v * v * (1 - v) +
         0.64 * Math.pow(v, 3) -
@@ -5327,17 +5091,6 @@ export class World3DEnvironment {
         const cosT = Math.cos(theta); // +X lateral
         const sinT = Math.sin(theta); // +Z riverward front (+1), -Z dorsal spine (-1)
 
-        // Imbricated scalloped fish-scale tiers along lower & mid body (v < 0.66)
-        const scaleZone = Math.max(0, Math.min(1, (0.68 - v) / 0.18));
-        const tierPhase = v * 10.0;
-        const tierFrac = tierPhase - Math.floor(tierPhase);
-        const stagger = Math.floor(tierPhase) % 2 === 0 ? 0 : Math.PI / 9;
-        const scaleScallop =
-          scaleZone *
-          0.055 *
-          (1 - tierFrac * 0.75) *
-          Math.abs(Math.cos(theta * 9 + stagger));
-
         // Proud lion sternum & twin pectoral muscles on riverward front (+sinT)
         const pectoralContour =
           v > 0.48 && sinT > 0
@@ -5347,8 +5100,8 @@ export class World3DEnvironment {
         // Tapered dorsal ridge along back (-sinT)
         const dorsalSpine = sinT < -0.55 ? Math.pow((-sinT - 0.55) / 0.45, 2) * 0.065 * (1 - v * 0.45) : 0;
 
-        const rX = (baseR + chestPectoralSwell * 0.78 + scaleScallop) * 0.94;
-        const rZ = baseR + chestPectoralSwell * 1.05 + scaleScallop + pectoralContour + dorsalSpine;
+        const rX = (baseR + chestPectoralSwell * 0.78) * 0.94;
+        const rZ = baseR + chestPectoralSwell * 1.05 + pectoralContour + dorsalSpine;
 
         const lx = cosT * rX;
         const lz = sinT * rZ;
@@ -5385,321 +5138,71 @@ export class World3DEnvironment {
     const merlionScaleMat = new THREE.MeshStandardMaterial({
       map: merlionScaleTex,
       bumpMap: merlionScaleTex,
-      bumpScale: 0.04,
+      bumpScale: 0.015,
       color: 0xf4f0e6,
-      roughness: 0.48,
+      roughness: 0.82,
       metalness: 0.04
     });
 
-    const merlionBodyMesh = new THREE.Mesh(merlionBodyGeo, merlionScaleMat);
+    const merlionBodyMesh = new THREE.Mesh(merlionBodyGeo, stoneMat);
     merlionBodyMesh.castShadow = true;
     merlionBodyMesh.receiveShadow = true;
     bodyRoot.add(merlionBodyMesh);
 
-    // Sweeping Sculpted Lion Shoulder Mane Tiers (smooth rounded stone locks hugging the neck — zero spikes!)
-    const shoulderLockGeo = new THREE.CapsuleGeometry(0.11, 0.28, 8, 12);
-    shoulderLockGeo.scale(1.05, 1.0, 0.62);
-    for (let tier = 0; tier < 3; tier++) {
-      const lockCount = 14;
-      const ringY = 4.62 - tier * 0.30;
-      const ringZ = 0.34 - tier * 0.03;
-      const ringR = 0.64 + tier * 0.06;
-      for (let lk = 0; lk < lockCount; lk++) {
-        const ang = ((lk + (tier % 2) * 0.5) / lockCount) * Math.PI * 2;
-        if (tier === 0 && Math.abs(ang - Math.PI / 2) < 0.36) continue;
-        const lx = Math.cos(ang) * ringR * 0.92;
-        const lz = ringZ + Math.sin(ang) * ringR * 1.02;
-        const maneLock = new THREE.Mesh(shoulderLockGeo, tier % 2 === 0 ? stoneMat : darkStoneMat);
-        maneLock.position.set(lx, ringY, lz);
-        maneLock.rotation.order = "YXZ";
-        maneLock.rotation.y = -ang + Math.PI / 2;
-        maneLock.rotation.x = -0.26;
-        maneLock.castShadow = true;
-        bodyRoot.add(maneLock);
-      }
-    }
+    const carvedScales = stoneMat.clone();
+    carvedScales.vertexColors = true;
+    const scales = new THREE.Mesh(createMerlionScales(merlionBodyGeo, radialSegs, heightRings), carvedScales);
+    scales.castShadow = scales.receiveShadow = true;
+    bodyRoot.add(scales);
 
-    // Sculpted Serrated Dorsal Ridge Fin (背脊背鳍) sweeping up the lower-mid back
-    const dorsalShape = new THREE.Shape();
-    dorsalShape.moveTo(0, 0);
-    dorsalShape.quadraticCurveTo(-0.28, 0.36, -0.46, 0.78);
-    dorsalShape.lineTo(-0.30, 0.84);
-    dorsalShape.quadraticCurveTo(-0.48, 1.22, -0.52, 1.56);
-    dorsalShape.lineTo(-0.34, 1.62);
-    dorsalShape.quadraticCurveTo(-0.44, 1.92, -0.42, 2.15);
-    dorsalShape.quadraticCurveTo(-0.14, 1.65, 0, 1.15);
-    dorsalShape.closePath();
+    const scroll = new THREE.Mesh(createTailScroll(), merlionScaleMat);
+    scroll.castShadow = scroll.receiveShadow = true;
+    bodyRoot.add(scroll);
 
-    const dorsalGeo = new THREE.ExtrudeGeometry(dorsalShape, {
-      depth: 0.08,
-      bevelEnabled: true,
-      bevelThickness: 0.025,
-      bevelSize: 0.025,
-      bevelSegments: 2
-    });
-    dorsalGeo.translate(0, 0, -0.04);
-    const dorsalMesh = new THREE.Mesh(dorsalGeo, stoneMat);
-    dorsalMesh.position.set(0, 1.95, -0.48);
-    dorsalMesh.rotation.y = -Math.PI / 2;
-    dorsalMesh.castShadow = true;
-    bodyRoot.add(dorsalMesh);
-
-    // Majestic Cresting Bifurcated Caudal Tail Flukes rising gracefully behind the coiled tail base
-    const caudalShape = new THREE.Shape();
-    caudalShape.moveTo(0, 0);
-    caudalShape.quadraticCurveTo(0.38, 0.28, 0.92, 0.98);
-    caudalShape.quadraticCurveTo(0.84, 1.26, 0.56, 1.34);
-    caudalShape.quadraticCurveTo(0.36, 1.12, 0.22, 0.86);
-    caudalShape.quadraticCurveTo(0.08, 0.45, 0, 0);
-    caudalShape.closePath();
-
-    const caudalGeo = new THREE.ExtrudeGeometry(caudalShape, {
-      depth: 0.09,
-      bevelEnabled: true,
-      bevelThickness: 0.028,
-      bevelSize: 0.025,
-      bevelSegments: 3
-    });
-    caudalGeo.translate(0, 0, -0.045);
-
-    // Curved Caudal Peduncle Stem sweeping up from (-0.82) into the twin tail flukes
-    const tailStemCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0, 1.42, -0.78),
-      new THREE.Vector3(0, 1.68, -1.22),
-      new THREE.Vector3(0, 2.18, -1.42)
-    ]);
-    const tailStemMesh = new THREE.Mesh(
-      new THREE.TubeGeometry(tailStemCurve, 14, 0.30, 14, false),
-      merlionScaleMat
-    );
-    tailStemMesh.castShadow = true;
-    bodyRoot.add(tailStemMesh);
-
+    // Paired pectoral fins rise against the breast. Their tapered flutes meet the torso.
     for (const side of [-1, 1]) {
-      const caudalFluke = new THREE.Mesh(caudalGeo, stoneMat);
-      caudalFluke.position.set(side * 0.14, 2.08, -1.42);
-      caudalFluke.rotation.set(-0.28, side * 0.38, side * 0.22);
-      caudalFluke.scale.set(side * 1.18, 1.18, 1.0);
-      caudalFluke.castShadow = true;
-      bodyRoot.add(caudalFluke);
+      const shape = new THREE.Shape();
+      shape.moveTo(0, 0);
+      shape.bezierCurveTo(.12,.27,.53,.65,.59,1.05);
+      shape.bezierCurveTo(.62,1.21,.44,1.13,.31,.97);
+      shape.bezierCurveTo(.12,.68,-.03,.33,0,0);
+      const finGeo = new THREE.ExtrudeGeometry(shape, {depth:.12, bevelEnabled:true,
+        bevelThickness:.044, bevelSize:.044, bevelSegments:3, curveSegments:18});
+      finGeo.translate(0,0,-.06);
+      finGeo.rotateY(-Math.PI/2);
+      const fin = new THREE.Mesh(finGeo,stoneMat);
+      fin.position.set(side*.38,2.62,.49);
+      fin.rotation.z = -side*.14;
+      fin.castShadow = fin.receiveShadow = true;
+      bodyRoot.add(fin);
     }
 
-    /* ============================================================== */
-    /* 11.3 Commanding Chiseled Lion Head, Swept Mane & Roaring Jaws  */
-    /* ============================================================== */
-    const headGroup = new THREE.Group();
-    headGroup.position.set(0, 4.98, 0.36);
-    headGroup.scale.setScalar(1.12);
-    merlionGroup.add(headGroup);
+    sculpture.add(createMerlionHead(stoneMat, darkStoneMat));
+    batchArchitecture(sculpture);
 
-    // High-segment Sculpted Cranium & Temporal Dome (28x24 segments)
-    const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.84, 28, 24), stoneMat);
-    cranium.position.set(0, 0.06, -0.02);
-    cranium.scale.set(0.98, 1.02, 1.10);
-    cranium.castShadow = true;
-    headGroup.add(cranium);
-
-    // Sculpted Cheekbone & Zygomatic Arches (左右狮颊隆起肌群)
-    for (const cx of [-0.42, 0.42]) {
-      const cheekArch = new THREE.Mesh(new THREE.SphereGeometry(0.30, 16, 14), stoneMat);
-      cheekArch.position.set(cx, -0.02, 0.30);
-      cheekArch.scale.set(0.76, 0.85, 1.10);
-      cheekArch.castShadow = true;
-      headGroup.add(cheekArch);
-    }
-
-    // Bold Chiseled Supraorbital Brow Arches
-    for (const bx of [-0.28, 0.28]) {
-      const brow = new THREE.Mesh(new THREE.CapsuleGeometry(0.095, 0.24, 8, 14), darkStoneMat);
-      brow.position.set(bx, 0.30, 0.58);
-      brow.rotation.set(0.18, bx > 0 ? -0.28 : 0.28, Math.PI / 2 + (bx > 0 ? -0.22 : 0.22));
-      headGroup.add(brow);
-    }
-
-    // Contoured Broad Upper Muzzle / Nasal Bridge integrated smoothly into cranium
-    const snoutBridge = new THREE.Mesh(new THREE.CapsuleGeometry(0.30, 0.28, 12, 20), stoneMat);
-    snoutBridge.rotation.x = Math.PI / 2 - 0.16;
-    snoutBridge.scale.set(1.24, 1.0, 0.80);
-    snoutBridge.position.set(0, 0.02, 0.44);
-    snoutBridge.castShadow = true;
-    headGroup.add(snoutBridge);
-
-    // Sculpted Broad Lion Nose Pad
-    const nosePad = new THREE.Mesh(new THREE.SphereGeometry(0.17, 16, 12), darkStoneMat);
-    nosePad.scale.set(1.36, 0.72, 0.72);
-    nosePad.position.set(0, 0.09, 0.74);
-    headGroup.add(nosePad);
-
-    // Integrated Whisker Muzzle Contours
-    for (const wx of [-0.155, 0.155]) {
-      const whiskerPad = new THREE.Mesh(new THREE.SphereGeometry(0.155, 16, 14), stoneMat);
-      whiskerPad.position.set(wx, -0.055, 0.60);
-      whiskerPad.scale.set(0.95, 0.72, 0.96);
-      whiskerPad.castShadow = true;
-      headGroup.add(whiskerPad);
-    }
-
-    // Deep Open Roaring Mouth Cavity
-    const mouthCavity = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.21, 0.34, 16), mouthInteriorMat);
-    mouthCavity.rotation.x = Math.PI / 2;
-    mouthCavity.scale.set(1.12, 1.0, 0.78);
-    mouthCavity.position.set(0, -0.15, 0.50);
-    headGroup.add(mouthCavity);
-
-    // Sculpted Curved Lower Jaw (Mandible) integrated under roaring jaws
-    const lowerJaw = new THREE.Mesh(new THREE.CapsuleGeometry(0.20, 0.28, 12, 18), stoneMat);
-    lowerJaw.rotation.x = Math.PI / 2 + 0.22;
-    lowerJaw.scale.set(1.22, 1.0, 0.58);
-    lowerJaw.position.set(0, -0.33, 0.48);
-    lowerJaw.castShadow = true;
-    headGroup.add(lowerJaw);
-
-    const chinTuftGeo = new THREE.CapsuleGeometry(0.075, 0.16, 6, 10);
-    chinTuftGeo.scale(0.9, 1.0, 0.65);
-    for (const jx of [-0.14, 0, 0.14]) {
-      const chinTuft = new THREE.Mesh(chinTuftGeo, darkStoneMat);
-      chinTuft.position.set(jx, -0.45, 0.48 - Math.abs(jx) * 0.14);
-      chinTuft.rotation.set(0.35, 0, jx * 0.35);
-      headGroup.add(chinTuft);
-    }
-
-    // Crimson Tongue in lower jaw
-    const tongue = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.10, 0.18, 8, 12),
-      new THREE.MeshStandardMaterial({ color: 0x7c2d2d, roughness: 0.55 })
-    );
-    tongue.rotation.x = Math.PI / 2 + 0.15;
-    tongue.scale.set(1.15, 1.0, 0.35);
-    tongue.position.set(0, -0.24, 0.52);
-    headGroup.add(tongue);
-
-    // 4 Chiseled White Canine Fangs
-    for (const fx of [-0.175, 0.175]) {
-      const upperFang = new THREE.Mesh(new THREE.ConeGeometry(0.052, 0.19, 12), fangMat);
-      upperFang.position.set(fx, -0.10, 0.68);
-      upperFang.rotation.x = Math.PI - 0.08;
-      headGroup.add(upperFang);
-
-      const lowerFang = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.16, 12), fangMat);
-      lowerFang.position.set(fx * 0.86, -0.23, 0.63);
-      lowerFang.rotation.x = 0.12;
-      headGroup.add(lowerFang);
-    }
-
-    // Recessed Limestone Spout Nozzle inside open jaws
-    const spout = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.11, 0.14, 0.24, 16),
-      darkStoneMat
-    );
-    spout.rotation.x = Math.PI / 2;
-    spout.position.set(0, -0.12, 0.56);
-    headGroup.add(spout);
-
-    // Chiseled Almond Eyes & Eyelid Hoods (brought forward slightly so clearly visible from 3/4 view!)
-    for (const ex of [-0.36, 0.36]) {
-      const eyeLid = new THREE.Mesh(new THREE.TorusGeometry(0.10, 0.034, 8, 16, Math.PI), darkStoneMat);
-      eyeLid.position.set(ex, 0.18, 0.56);
-      eyeLid.rotation.y = ex > 0 ? 0.38 : -0.38;
-      headGroup.add(eyeLid);
-
-      const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.068, 12, 12), eyeMat);
-      pupil.position.set(ex, 0.15, 0.56);
-      headGroup.add(pupil);
-    }
-
-    // Sculpted Lion Ears atop cranium
-    for (const [ex, rotZ] of [
-      [-0.58, -0.35],
-      [0.58, 0.35]
-    ]) {
-      const earGroup = new THREE.Group();
-      earGroup.position.set(ex, 0.65, 0.02);
-      earGroup.rotation.set(-0.2, 0, rotZ);
-
-      const earBack = new THREE.Mesh(new THREE.SphereGeometry(0.21, 14, 12), stoneMat);
-      earBack.scale.set(0.9, 1.12, 0.48);
-      earGroup.add(earBack);
-
-      const earHollow = new THREE.Mesh(new THREE.SphereGeometry(0.135, 12, 10), darkStoneMat);
-      earHollow.scale.set(0.8, 1.0, 0.36);
-      earHollow.position.z = 0.045;
-      earGroup.add(earHollow);
-
-      headGroup.add(earGroup);
-    }
-
-    /* ============================================================== */
-    /* 11.4 Swept Architectural Stone Mane Locks (流线型浮雕石鬃披肩)   */
-    /* ============================================================== */
-    const headManeGeo = new THREE.CapsuleGeometry(0.125, 0.32, 8, 12);
-    headManeGeo.scale(1.05, 1.0, 0.58);
-
-    const maneCrownArcs = [
-      { count: 11, y: 0.48, r: 0.72, zOff: -0.06, tilt: -0.52 },
-      { count: 13, y: 0.14, r: 0.78, zOff: -0.08, tilt: -0.36 },
-      { count: 14, y: -0.22, r: 0.76, zOff: -0.05, tilt: -0.24 }
-    ];
-    for (let row = 0; row < maneCrownArcs.length; row++) {
-      const arc = maneCrownArcs[row];
-      for (let m = 0; m < arc.count; m++) {
-        const frac = m / (arc.count - 1);
-        const ang = Math.PI * 0.76 + frac * Math.PI * 1.48;
-        const mx = Math.cos(ang) * arc.r * 0.94;
-        const mz = arc.zOff + Math.sin(ang) * arc.r * 1.02;
-        const lock = new THREE.Mesh(headManeGeo, (row + m) % 2 === 0 ? stoneMat : darkStoneMat);
-        lock.position.set(mx, arc.y, mz);
-        lock.rotation.order = "YXZ";
-        lock.rotation.y = -ang + Math.PI / 2;
-        lock.rotation.x = arc.tilt;
-        lock.castShadow = true;
-        headGroup.add(lock);
-      }
-    }
-
-    /* ============================================================== */
-    /* 11.5 Spouting Water Jet Stream, Soft Droplet Spray & Mist       */
-    /* ============================================================== */
     const softParticleTex = getSoftParticleTexture();
 
-    // Continuous translucent parabolic water stream core from lion jaws to river impact
-    const jetPts: THREE.Vector3[] = [];
-    for (let s = 0; s <= 20; s++) {
-      const t = s / 20;
-      const jz = 1.18 + t * 8.22;
-      const jy = 4.88 + 0.45 * t - 5.28 * t * t;
-      jetPts.push(new THREE.Vector3(0, jy, jz));
-    }
-    const jetCurve = new THREE.CatmullRomCurve3(jetPts);
-    const jetTubeGeo = new THREE.TubeGeometry(jetCurve, 28, 0.065, 10, false);
-    const jetTubeMat = new THREE.MeshStandardMaterial({
-      color: 0xbff4ff,
-      emissive: 0x38b6d6,
-      emissiveIntensity: 0.42,
-      roughness: 0.15,
-      transparent: true,
-      opacity: 0.68
-    });
-    const jetTubeMesh = new THREE.Mesh(jetTubeGeo, jetTubeMat);
-    merlionGroup.add(jetTubeMesh);
+    const stream = createFountainStream();
+    this.fountainFlow = stream.material;
+    merlionGroup.add(stream);
 
     const particleCount = 140;
     const pGeo = new THREE.BufferGeometry();
     this.merlionParticlePositions = new Float32Array(particleCount * 3);
-    this.merlionParticleVelocities = new Float32Array(particleCount * 3);
 
     for (let i = 0; i < particleCount; i++) {
       this.merlionParticlePositions[i * 3] = 0;
-      this.merlionParticlePositions[i * 3 + 1] = 5.0;
-      this.merlionParticlePositions[i * 3 + 2] = 1.4;
+      this.merlionParticlePositions[i * 3 + 1] = fountainHeight(i / particleCount);
+      this.merlionParticlePositions[i * 3 + 2] = fountainDepth(i / particleCount);
     }
     pGeo.setAttribute("position", new THREE.BufferAttribute(this.merlionParticlePositions, 3));
 
     const pMat = new THREE.PointsMaterial({
       map: softParticleTex,
       color: 0xdcf8ff,
-      size: 0.13,
+      size: 0.075,
       transparent: true,
-      opacity: 0.58,
+      opacity: 0.37,
       alphaTest: 0.02,
       blending: THREE.AdditiveBlending,
       depthWrite: false
@@ -5711,7 +5214,7 @@ export class World3DEnvironment {
     const splashMat = new THREE.MeshBasicMaterial({ color: 0xc4f4fa, transparent: true, opacity: 0.7 });
     this.merlionSplashRing = new THREE.Mesh(new THREE.RingGeometry(0.8, 1.6, 24), splashMat);
     this.merlionSplashRing.rotation.x = -Math.PI / 2;
-    this.merlionSplashRing.position.set(0, 0.05, 9.4);
+    this.merlionSplashRing.position.set(0, fountainHeight(1) + 0.025, fountainImpactZ);
     merlionGroup.add(this.merlionSplashRing);
 
     // Dynamic Merlion Spray Mist expanding around splash ring (80 points)
@@ -5725,8 +5228,8 @@ export class World3DEnvironment {
       const angle = (i / mistCount) * Math.PI * 2;
       const r = 0.5 + Math.random() * 1.4;
       this.merlionMistPositions[i * 3] = Math.cos(angle) * r;
-      this.merlionMistPositions[i * 3 + 1] = 0.1 + Math.random() * 0.7;
-      this.merlionMistPositions[i * 3 + 2] = 9.4 + Math.sin(angle) * r;
+      this.merlionMistPositions[i * 3 + 1] = fountainHeight(1) + Math.random() * 0.7;
+      this.merlionMistPositions[i * 3 + 2] = fountainImpactZ + Math.sin(angle) * r;
     }
     mistGeo.setAttribute("position", new THREE.BufferAttribute(this.merlionMistPositions, 3));
     const mistMat = new THREE.PointsMaterial({
@@ -5753,866 +5256,37 @@ export class World3DEnvironment {
   /* -------------------------------------------------------------- */
   /* 12. Museum-Grade Singapore River Twakow (大䑩) Bumboats        */
   /* -------------------------------------------------------------- */
-  private createTwakowHullGeometry(): THREE.BufferGeometry {
-    const stations = [
-      { z: -2.25, keelY: 0.22, botW: 0.40, botY: 0.24, topW: 0.68, topY: 0.65 }, // 0: Aft transom
-      { z: -1.75, keelY: 0.16, botW: 0.50, botY: 0.18, topW: 0.74, topY: 0.60 }, // 1: Aft helm
-      { z: -1.20, keelY: 0.12, botW: 0.56, botY: 0.14, topW: 0.79, topY: 0.56 }, // 2: Aft bulkhead
-      { z: -0.60, keelY: 0.10, botW: 0.59, botY: 0.11, topW: 0.82, topY: 0.53 }, // 3: Hold aft
-      { z:  0.00, keelY: 0.09, botW: 0.60, botY: 0.10, topW: 0.83, topY: 0.52 }, // 4: Waist (widest)
-      { z: +0.60, keelY: 0.10, botW: 0.59, botY: 0.11, topW: 0.82, topY: 0.54 }, // 5: Hold fwd
-      { z: +1.20, keelY: 0.14, botW: 0.55, botY: 0.15, topW: 0.78, topY: 0.58 }, // 6: Fwd bulkhead
-      { z: +1.85, keelY: 0.24, botW: 0.38, botY: 0.26, topW: 0.62, topY: 0.69 }, // 7: Bow cheeks (eyes)
-      { z: +2.45, keelY: 0.45, botW: 0.06, botY: 0.46, topW: 0.08, topY: 0.80 }  // 8: Prow stempost
-    ];
-
-    const positions: number[] = [];
-    const uvs: number[] = [];
-    const indices: number[] = [];
-    const M = stations.length;
-
-    for (let i = 0; i < M; i++) {
-      const s = stations[i];
-      const v = (s.z - stations[0].z) / (stations[M - 1].z - stations[0].z);
-
-      // 0: Port gunwale
-      positions.push(-s.topW, s.topY, s.z);
-      uvs.push(0.0, v);
-      // 1: Port chine
-      positions.push(-s.botW, s.botY, s.z);
-      uvs.push(0.28, v);
-      // 2: Keel center
-      positions.push(0.0, s.keelY, s.z);
-      uvs.push(0.50, v);
-      // 3: Starboard chine
-      positions.push(s.botW, s.botY, s.z);
-      uvs.push(0.72, v);
-      // 4: Starboard gunwale
-      positions.push(s.topW, s.topY, s.z);
-      uvs.push(1.0, v);
-    }
-
-    // Quads between stations
-    for (let i = 0; i < M - 1; i++) {
-      const base = i * 5;
-      const next = (i + 1) * 5;
-
-      // Quad 0: Port side
-      indices.push(base + 0, base + 1, next + 1);
-      indices.push(base + 0, next + 1, next + 0);
-
-      // Quad 1: Port bottom
-      indices.push(base + 1, base + 2, next + 2);
-      indices.push(base + 1, next + 2, next + 1);
-
-      // Quad 2: Starboard bottom
-      indices.push(base + 2, base + 3, next + 3);
-      indices.push(base + 2, next + 3, next + 2);
-
-      // Quad 3: Starboard side
-      indices.push(base + 3, base + 4, next + 4);
-      indices.push(base + 3, next + 4, next + 3);
-    }
-
-    // Stern Transom Cap at station 0 (facing -Z)
-    indices.push(0, 4, 1);
-    indices.push(4, 3, 1);
-    indices.push(1, 3, 2);
-
-    // Bow Stempost Cap at station M-1 (facing +Z)
-    const b = (M - 1) * 5;
-    indices.push(b + 0, b + 4, b + 1);
-    indices.push(b + 4, b + 3, b + 1);
-    indices.push(b + 1, b + 3, b + 2);
-
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-    geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
-    geo.setIndex(indices);
-    geo.computeVertexNormals();
-    return geo;
-  }
-
   private buildBumboats() {
-    const boatConfigs = [
-      { x: -14, z: 2.2, yaw: 0.2 },
-      { x: -6, z: 3.5, yaw: -0.15 },
-      { x: 12, z: 2.4, yaw: 0.1 }
-    ];
-
-    const twakowHullMat = new THREE.MeshStandardMaterial({
-      map: getTwakowHullTexture(),
-      roughness: 0.72,
-      metalness: 0.08,
-      side: THREE.DoubleSide
-    });
-    const woodPlankMat = new THREE.MeshStandardMaterial({
-      map: getWoodPlankTexture(),
-      roughness: 0.75,
-      metalness: 0.05
-    });
-    const darkWoodMat = new THREE.MeshStandardMaterial({ color: 0x271910, roughness: 0.86 });
-    const trimMat = new THREE.MeshStandardMaterial({ color: 0xb52c1e, roughness: 0.55 }); // Auspicious cinnabar red
-    const goldTrimMat = new THREE.MeshStandardMaterial({ color: 0xd4a035, roughness: 0.45, metalness: 0.65 });
-    const canvasAwningMat = new THREE.MeshStandardMaterial({
-      map: getCanvasAwningTexture(),
-      roughness: 0.85,
-      side: THREE.DoubleSide
-    });
-    const rolledCurtainMat = new THREE.MeshStandardMaterial({ color: 0x9e8663, roughness: 0.9 });
-    const tireRubberMat = new THREE.MeshStandardMaterial({ color: 0x181818, roughness: 0.95, metalness: 0.1 });
-    const ropeHempMat = new THREE.MeshStandardMaterial({ color: 0xbfa372, roughness: 0.9 });
-    const ironHardwareMat = new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.65, metalness: 0.7 });
-    const brassMat = new THREE.MeshStandardMaterial({ color: 0xc8983e, roughness: 0.35, metalness: 0.85 });
-    const engineCastIronMat = new THREE.MeshStandardMaterial({ color: 0x1e2022, roughness: 0.8, metalness: 0.5 });
-    const burlapSackMat = new THREE.MeshStandardMaterial({
-      map: getSpiceSackTexture(),
-      roughness: 0.9
-    });
-    const crateTeaMat = new THREE.MeshStandardMaterial({
-      map: getCargoCrateTexture("tea"),
-      roughness: 0.72
-    });
-    const crateSpiceMat = new THREE.MeshStandardMaterial({
-      map: getCargoCrateTexture("spices"),
-      roughness: 0.72
-    });
-    const bambooWovenMat = new THREE.MeshStandardMaterial({
-      map: getWovenBambooTexture(),
-      roughness: 0.82,
-      side: THREE.DoubleSide
-    });
-    const urnCeramicMat = new THREE.MeshStandardMaterial({
-      color: 0x3d2417,
-      roughness: 0.32,
-      metalness: 0.12
-    });
-    const silkPennantMat = new THREE.MeshStandardMaterial({
-      color: 0xc42018,
-      roughness: 0.42,
-      side: THREE.DoubleSide
-    });
-
-    // Auspicious Dragon Water Eye Materials (三色醒狮水眼)
-    const eyeWhiteMat = new THREE.MeshBasicMaterial({ color: 0xf5f5ee });
-    const eyeRedMat = new THREE.MeshBasicMaterial({ color: 0xc42018 });
-    const eyeBlackMat = new THREE.MeshBasicMaterial({ color: 0x080808 });
-
-    // Lantern warm glowing material
-    const lanternGlassMat = new THREE.MeshStandardMaterial({
-      color: 0xffaa44,
-      emissive: 0xff7711,
-      emissiveIntensity: 1.5,
-      transparent: true,
-      opacity: 0.9
-    });
-
-    // Shared geometries for performance
-    const hullGeo = this.createTwakowHullGeometry();
-
-    const portSheerPts = [
-      new THREE.Vector3(-0.68, 0.65, -2.25),
-      new THREE.Vector3(-0.74, 0.60, -1.75),
-      new THREE.Vector3(-0.79, 0.56, -1.20),
-      new THREE.Vector3(-0.82, 0.53, -0.60),
-      new THREE.Vector3(-0.83, 0.52,  0.00),
-      new THREE.Vector3(-0.82, 0.54,  0.60),
-      new THREE.Vector3(-0.78, 0.58,  1.20),
-      new THREE.Vector3(-0.62, 0.69,  1.85),
-      new THREE.Vector3(-0.08, 0.80,  2.45)
-    ];
-    const stbdSheerPts = portSheerPts.map((p) => new THREE.Vector3(-p.x, p.y, p.z));
-    const portSheerCurve = new THREE.CatmullRomCurve3(portSheerPts);
-    const stbdSheerCurve = new THREE.CatmullRomCurve3(stbdSheerPts);
-    const gunwaleGeoPort = new THREE.TubeGeometry(portSheerCurve, 24, 0.042, 6, false);
-    const gunwaleGeoStbd = new THREE.TubeGeometry(stbdSheerCurve, 24, 0.042, 6, false);
-
-    const portRubPts = portSheerPts.map((p) => new THREE.Vector3(p.x * 1.025, p.y - 0.09, p.z));
-    const stbdRubPts = stbdSheerPts.map((p) => new THREE.Vector3(p.x * 1.025, p.y - 0.09, p.z));
-    const rubCurvePort = new THREE.CatmullRomCurve3(portRubPts);
-    const rubCurveStbd = new THREE.CatmullRomCurve3(stbdRubPts);
-    const rubGeoPort = new THREE.TubeGeometry(rubCurvePort, 24, 0.035, 6, false);
-    const rubGeoStbd = new THREE.TubeGeometry(rubCurveStbd, 24, 0.035, 6, false);
-
-    this.bumboatBasePositions = boatConfigs.map((c) => ({ ...c }));
-
-    boatConfigs.forEach((cfg, boatIdx) => {
-      const outerBoat = new THREE.Group();
-      outerBoat.rotation.order = "YXZ";
-      outerBoat.position.set(cfg.x, 0.35, cfg.z);
-      outerBoat.rotation.y = cfg.yaw;
-
-      // Orient Twakow vessel along the East-West river channel (Bow upstream -X, Stern downstream +X into Kelvin wake)
-      const boat = new THREE.Group();
-      boat.rotation.y = -Math.PI / 2;
-      outerBoat.add(boat);
-
-      // 1. Procedural Compound Lofted Hull Shell
-      const hullMesh = new THREE.Mesh(hullGeo, twakowHullMat);
-      hullMesh.castShadow = true;
-      hullMesh.receiveShadow = true;
-      boat.add(hullMesh);
-
-      // 2. Sweeping Gunwale Caps & Vermilion Rubbing Strakes
-      const portGunwale = new THREE.Mesh(gunwaleGeoPort, darkWoodMat);
-      const stbdGunwale = new THREE.Mesh(gunwaleGeoStbd, darkWoodMat);
-      boat.add(portGunwale);
-      boat.add(stbdGunwale);
-
-      const portRub = new THREE.Mesh(rubGeoPort, trimMat);
-      const stbdRub = new THREE.Mesh(rubGeoStbd, trimMat);
-      boat.add(portRub);
-      boat.add(stbdRub);
-
-      // 3. Open Cargo Hold, Bilge Deck, Trapezoidal Bulkheads & Internal Oak Ribs
-      // Bilge bottom plank deck (sized to fit cleanly inside the 0.94m bilge chine)
-      const bilgeFloor = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.04, 2.34), woodPlankMat);
-      bilgeFloor.position.set(0, 0.16, 0);
-      bilgeFloor.receiveShadow = true;
-      boat.add(bilgeFloor);
-
-      // Trapezoidal bulkhead geometry matching hull flare from bilge (width 0.84) to gunwale (width 1.48)
-      const bhShape = new THREE.Shape();
-      bhShape.moveTo(-0.42, 0.16);
-      bhShape.lineTo(0.42, 0.16);
-      bhShape.lineTo(0.74, 0.56);
-      bhShape.lineTo(-0.74, 0.56);
-      bhShape.closePath();
-      const bhGeo = new THREE.ExtrudeGeometry(bhShape, { depth: 0.05, bevelEnabled: false });
-
-      // Forward bulkhead
-      const fwdBulkhead = new THREE.Mesh(bhGeo, darkWoodMat);
-      fwdBulkhead.position.set(0, 0, 1.18);
-      boat.add(fwdBulkhead);
-
-      // Aft bulkhead
-      const aftBulkhead = new THREE.Mesh(bhGeo, darkWoodMat);
-      aftBulkhead.position.set(0, 0, -1.22);
-      boat.add(aftBulkhead);
-
-      // 5 Internal U-shaped Timber Frames (弯曲肋骨与肋板 - 完全贴合船壳内壁不穿模)
-      const ribZs = [-0.90, -0.45, 0.0, 0.45, 0.90];
-      ribZs.forEach((rz) => {
-        // Floor timber inside bilge
-        const floorRib = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.045, 0.05), darkWoodMat);
-        floorRib.position.set(0, 0.18, rz);
-        boat.add(floorRib);
-
-        // Port futtock frame (sloping outward from bilge floor x=-0.42, y=0.18 to gunwale x=-0.74, y=0.52)
-        const portRib = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.36, 0.045), darkWoodMat);
-        portRib.position.set(-0.58, 0.35, rz);
-        portRib.rotation.z = 0.68;
-        boat.add(portRib);
-
-        // Starboard futtock frame (sloping outward from bilge floor x=+0.42, y=0.18 to gunwale x=+0.74, y=0.52)
-        const stbdRib = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.36, 0.045), darkWoodMat);
-        stbdRib.position.set(0.58, 0.35, rz);
-        stbdRib.rotation.z = -0.68;
-        boat.add(stbdRib);
-      });
-
-      // 3 Transverse Thwart Cargo Beams (横舱梁)
-      for (const tz of [-0.60, 0.0, 0.60]) {
-        const thwart = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.065, 0.08), darkWoodMat);
-        thwart.position.set(0, 0.52, tz);
-        boat.add(thwart);
-
-        // Iron knee brackets
-        for (const kx of [-0.74, 0.74]) {
-          const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.07, 0.08), ironHardwareMat);
-          bracket.position.set(kx, 0.50, tz);
-          boat.add(bracket);
-        }
+    const hemp = new THREE.MeshStandardMaterial({ color: 0x99845d, roughness: 0.94 });
+    const iron = new THREE.MeshStandardMaterial({ color: 0x45443b, roughness: 0.75, metalness: 0.45 });
+    lighterBerths.forEach((berth, boatIdx) => {
+      const { boat, bitts } = createTwakow(berth);
+      boat.position.set(berth.x, this.hydroSystem.baseElevation, berth.z);
+      // Set heading in world space before applying pitch and roll in hull space.
+      boat.rotation.set(0, berth.yaw, 0, "YXZ");
+      this.sampanBoats.push(boat);
+      this.root.add(boat);
+      const north = berth.bank === "north";
+      const wall = north ? quay.northWater : quay.southWater;
+      const towardWater = north ? 1 : -1;
+      for (const bittLocal of bitts) {
+        const lead = boat.localToWorld(bittLocal.clone());
+        const x = lead.x + 1.25 * Math.sign(lead.x - berth.x);
+        const plate = new THREE.Mesh(new THREE.BoxGeometry(0.27, 0.30, 0.085), iron);
+        plate.position.set(x, 0.77, wall + towardWater * 0.045);
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.108, 0.027, 8, 16), iron);
+        ring.rotation.y = Math.PI / 2;
+        ring.position.set(x, 0.78, wall + towardWater * 0.115);
+        const anchorWorld = new THREE.Vector3(x, 0.78, wall + towardWater * 0.22);
+        const line = createMooringLine(hemp);
+        updateMooringLine(line, lead, anchorWorld);
+        this.root.add(plate, ring, line);
+        this.mooringRopes.push({ line, boatIdx, anchorWorld, bittLocal });
       }
-
-      // 4. Tapered Foredeck & Prow Assembly (贴合尖艏弧度，绝不突出船舷)
-      const foredeckShape = new THREE.Shape();
-      foredeckShape.moveTo(-0.74, -0.60);
-      foredeckShape.lineTo(0.74, -0.60);
-      foredeckShape.quadraticCurveTo(0.58, 0.10, 0.07, 0.60);
-      foredeckShape.lineTo(-0.07, 0.60);
-      foredeckShape.quadraticCurveTo(-0.58, 0.10, -0.74, -0.60);
-      foredeckShape.closePath();
-
-      const foredeckGeo = new THREE.ExtrudeGeometry(foredeckShape, { depth: 0.05, bevelEnabled: false });
-      foredeckGeo.rotateX(Math.PI / 2);
-      const foredeck = new THREE.Mesh(foredeckGeo, woodPlankMat);
-      foredeck.position.set(0, 0.66, 1.80);
-      foredeck.rotation.x = -0.14;
-      foredeck.castShadow = true;
-      foredeck.receiveShadow = true;
-      boat.add(foredeck);
-
-      // Carved prow stempost (艏龙骨大立柱)
-      const stempost = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.58, 0.18), darkWoodMat);
-      stempost.position.set(0, 0.68, 2.45);
-      stempost.castShadow = true;
-      boat.add(stempost);
-
-      const stemCap = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.06, 0.20), brassMat);
-      stemCap.position.set(0, 0.98, 2.45);
-      boat.add(stemCap);
-
-      // Twin forged-iron cross mooring bitts (十字系缆桩)
-      for (const bx of [-0.35, 0.35]) {
-        const bittGroup = new THREE.Group();
-        bittGroup.position.set(bx, 0.72, 2.15);
-
-        const vPost = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.048, 0.28, 12), ironHardwareMat);
-        vPost.castShadow = true;
-        bittGroup.add(vPost);
-
-        const hPin = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.20, 8), ironHardwareMat);
-        hPin.rotation.z = Math.PI / 2;
-        hPin.position.y = 0.06;
-        bittGroup.add(hPin);
-
-        boat.add(bittGroup);
-      }
-
-      // Coiled Hemp Hawser Line (盘绕麻绳盘 - 3-tier concentric spiral)
-      const hawserGroup = new THREE.Group();
-      hawserGroup.position.set(0.28, 0.70, 1.68);
-      hawserGroup.rotation.x = Math.PI / 2 - 0.16;
-
-      const coil1 = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.032, 8, 20), ropeHempMat);
-      const coil2 = new THREE.Mesh(new THREE.TorusGeometry(0.12, 0.028, 8, 18), ropeHempMat);
-      const coil3 = new THREE.Mesh(new THREE.TorusGeometry(0.06, 0.024, 8, 14), ropeHempMat);
-      hawserGroup.add(coil1);
-      hawserGroup.add(coil2);
-      hawserGroup.add(coil3);
-      boat.add(hawserGroup);
-
-      // Brass mooring chocks / fairleads along curved bow gunwale
-      for (const cx of [-0.46, 0.46]) {
-        const chock = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 0.12), brassMat);
-        chock.position.set(cx, 0.71, 1.92);
-        boat.add(chock);
-      }
-
-      // 4-Fluke Forged Iron Grapnel Bow Anchor & Timber Cathead Crane (四爪铁爪大锚与艏部出挑吊锚梁)
-      const anchorGroup = new THREE.Group();
-      anchorGroup.position.set(-0.48, 0.70, 1.96);
-
-      // Timber cathead projection beam
-      const cathead = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.46), darkWoodMat);
-      cathead.rotation.y = 0.42;
-      cathead.position.set(-0.08, 0.02, 0.08);
-      cathead.castShadow = true;
-      anchorGroup.add(cathead);
-
-      // Brass roller sheave at cathead tip
-      const sheave = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.03, 10), brassMat);
-      sheave.rotation.z = Math.PI / 2;
-      sheave.position.set(-0.22, 0.02, 0.22);
-      anchorGroup.add(sheave);
-
-      // Heavy anchor chain links hanging down hull side
-      for (let c = 0; c < 5; c++) {
-        const link = new THREE.Mesh(new THREE.TorusGeometry(0.026, 0.007, 6, 10), ironHardwareMat);
-        link.position.set(-0.22, -0.06 - c * 0.07, 0.22 - c * 0.02);
-        link.rotation.x = c % 2 === 0 ? 0 : Math.PI / 2;
-        anchorGroup.add(link);
-      }
-
-      // 4-Fluke Iron Grapnel Anchor (四爪铁锚) hooked against port bow
-      const grapnel = new THREE.Group();
-      grapnel.position.set(-0.22, -0.42, 0.16);
-      grapnel.rotation.z = 0.32;
-
-      const shank = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.022, 0.46, 8), ironHardwareMat);
-      grapnel.add(shank);
-
-      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.045, 0.009, 6, 12), ironHardwareMat);
-      ring.position.y = 0.23;
-      grapnel.add(ring);
-
-      const crown = new THREE.Mesh(new THREE.SphereGeometry(0.038, 8, 8), ironHardwareMat);
-      crown.position.y = -0.23;
-      grapnel.add(crown);
-
-      for (let f = 0; f < 4; f++) {
-        const fAngle = (f * Math.PI) / 2;
-        const flukeArm = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.012, 6, 10, Math.PI * 0.55), ironHardwareMat);
-        flukeArm.rotation.y = fAngle;
-        flukeArm.rotation.z = Math.PI;
-        flukeArm.position.set(0, -0.20, 0);
-        grapnel.add(flukeArm);
-
-        const palm = new THREE.Mesh(new THREE.ConeGeometry(0.032, 0.065, 3), ironHardwareMat);
-        palm.position.set(Math.cos(fAngle) * 0.11, -0.09, Math.sin(fAngle) * 0.11);
-        palm.rotation.x = Math.PI;
-        grapnel.add(palm);
-      }
-      anchorGroup.add(grapnel);
-      boat.add(anchorGroup);
-
-      // 5. Tapered Aft Helm Deck, Engine Compartment & Balanced Rudder (贴合船尾收窄弧线)
-      const aftDeckShape = new THREE.Shape();
-      aftDeckShape.moveTo(-0.74, 0.48);
-      aftDeckShape.lineTo(0.74, 0.48);
-      aftDeckShape.lineTo(0.62, -0.48);
-      aftDeckShape.lineTo(-0.62, -0.48);
-      aftDeckShape.closePath();
-      const aftDeckGeo = new THREE.ExtrudeGeometry(aftDeckShape, { depth: 0.05, bevelEnabled: false });
-      aftDeckGeo.rotateX(Math.PI / 2);
-      const aftDeck = new THREE.Mesh(aftDeckGeo, woodPlankMat);
-      aftDeck.position.set(0, 0.58, -1.70);
-      aftDeck.castShadow = true;
-      aftDeck.receiveShadow = true;
-      boat.add(aftDeck);
-
-      // Vintage Inboard Single-Cylinder Diesel Motor
-      const engineGroup = new THREE.Group();
-      engineGroup.position.set(0, 0.42, -1.35);
-
-      const engineBlock = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.28, 0.32), engineCastIronMat);
-      engineBlock.castShadow = true;
-      engineGroup.add(engineBlock);
-
-      const cylinderHead = new THREE.Mesh(new THREE.CylinderGeometry(0.10, 0.11, 0.22, 12), engineCastIronMat);
-      cylinderHead.position.set(0.05, 0.24, 0);
-      engineGroup.add(cylinderHead);
-
-      const flywheel = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.06, 16), brassMat);
-      flywheel.rotation.z = Math.PI / 2;
-      flywheel.position.set(-0.21, 0.06, 0);
-      engineGroup.add(flywheel);
-
-      // Tall vertical exhaust pipe (黑铁排气管) with heat-shield wrap
-      const exhaustLower = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.58, 8), ropeHempMat); // Insulation wrap
-      exhaustLower.position.set(0.08, 0.48, -0.05);
-      engineGroup.add(exhaustLower);
-
-      const exhaustUpper = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.45, 8), ironHardwareMat);
-      exhaustUpper.position.set(0.08, 0.92, -0.05);
-      exhaustUpper.rotation.x = -0.15; // angled slightly aft
-      engineGroup.add(exhaustUpper);
-
-      boat.add(engineGroup);
-
-      // Balanced Rudder Blade & Hinges
-      const rudderGroup = new THREE.Group();
-      rudderGroup.position.set(0, 0.28, -2.48);
-
-      const rudderBlade = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.88, 0.52), darkWoodMat);
-      rudderBlade.castShadow = true;
-      rudderGroup.add(rudderBlade);
-
-      // Iron pintle & gudgeon straps
-      for (const hy of [-0.22, 0.25]) {
-        const hinge = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.05, 0.32), ironHardwareMat);
-        hinge.position.set(0, hy, 0.10);
-        rudderGroup.add(hinge);
-      }
-      boat.add(rudderGroup);
-
-      // Curved wooden tiller arm (操舵木手柄)
-      const tiller = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.034, 0.82, 8), darkWoodMat);
-      tiller.rotation.x = -0.22;
-      tiller.position.set(0, 0.74, -2.10);
-      boat.add(tiller);
-
-      // Glazed Earthenware Ceramic Water Urn (南洋陶土蓄水缸) + Teak Lid + Bamboo Ladle
-      const urnGroup = new THREE.Group();
-      urnGroup.position.set(0.38, 0.60, -1.65);
-
-      const urnLower = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.12, 0.18, 14), urnCeramicMat);
-      urnLower.position.y = 0.09;
-      urnLower.castShadow = true;
-      urnGroup.add(urnLower);
-
-      const urnUpper = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.16, 0.16, 14), urnCeramicMat);
-      urnUpper.position.y = 0.26;
-      urnUpper.castShadow = true;
-      urnGroup.add(urnUpper);
-
-      const urnRim = new THREE.Mesh(new THREE.TorusGeometry(0.125, 0.02, 8, 16), urnCeramicMat);
-      urnRim.rotation.x = Math.PI / 2;
-      urnRim.position.y = 0.34;
-      urnGroup.add(urnRim);
-
-      const urnLid = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.03, 14), darkWoodMat);
-      urnLid.position.y = 0.36;
-      urnGroup.add(urnLid);
-
-      const lidKnob = new THREE.Mesh(new THREE.SphereGeometry(0.024, 8, 8), darkWoodMat);
-      lidKnob.position.y = 0.39;
-      urnGroup.add(lidKnob);
-
-      const ladleHandle = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.007, 0.32, 6), ropeHempMat);
-      ladleHandle.rotation.z = 0.35;
-      ladleHandle.position.set(0.06, 0.40, 0);
-      urnGroup.add(ladleHandle);
-
-      const ladleCup = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.025, 0.05, 8), darkWoodMat);
-      ladleCup.position.set(-0.06, 0.43, 0);
-      urnGroup.add(ladleCup);
-
-      boat.add(urnGroup);
-
-      // Stowed Sculling Sweep Oar (摇橹/大木橹 - Traditional Chinese River Yuloh)
-      const yulohGroup = new THREE.Group();
-      yulohGroup.position.set(0.72, 0.62, -1.75);
-
-      const fulcrumPin = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.18, 8), brassMat);
-      fulcrumPin.position.y = 0.06;
-      yulohGroup.add(fulcrumPin);
-
-      const oarLoom = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.036, 2.65, 8), darkWoodMat);
-      oarLoom.rotation.x = -0.32;
-      oarLoom.rotation.y = 0.08;
-      oarLoom.position.set(0.04, 0.18, -0.85);
-      oarLoom.castShadow = true;
-      yulohGroup.add(oarLoom);
-
-      const oarBlade = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.15, 0.95), darkWoodMat);
-      oarBlade.rotation.x = -0.32;
-      oarBlade.rotation.y = 0.08;
-      oarBlade.position.set(0.05, -0.22, -1.82);
-      oarBlade.castShadow = true;
-      yulohGroup.add(oarBlade);
-
-      const oarTip = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.155, 0.12), brassMat);
-      oarTip.rotation.x = -0.32;
-      oarTip.rotation.y = 0.08;
-      oarTip.position.set(0.05, -0.38, -2.25);
-      yulohGroup.add(oarTip);
-
-      const lanyard = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.55, 6), ropeHempMat);
-      lanyard.rotation.z = -0.65;
-      lanyard.position.set(-0.16, 0.10, 0.12);
-      yulohGroup.add(lanyard);
-
-      boat.add(yulohGroup);
-
-      // Stern Bamboo Ensign Flagstaff & Swallowtail Silk Merchant Pennant (南洋商号燕尾旗)
-      const flagGroup = new THREE.Group();
-      flagGroup.position.set(-0.35, 0.60, -2.22);
-
-      const flagStaff = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.010, 1.55, 8), darkWoodMat);
-      flagStaff.rotation.x = -0.18;
-      flagStaff.position.set(0, 0.72, -0.12);
-      flagGroup.add(flagStaff);
-
-      const flagAcorn = new THREE.Mesh(new THREE.SphereGeometry(0.032, 8, 8), brassMat);
-      flagAcorn.position.set(0, 1.48, -0.26);
-      flagGroup.add(flagAcorn);
-
-      const pennantShape = new THREE.Shape();
-      pennantShape.moveTo(0, 0);
-      pennantShape.lineTo(0.65, 0.10);
-      pennantShape.lineTo(0.42, 0);
-      pennantShape.lineTo(0.65, -0.10);
-      pennantShape.lineTo(0, -0.22);
-      pennantShape.closePath();
-
-      const pennant = new THREE.Mesh(new THREE.ShapeGeometry(pennantShape), silkPennantMat);
-      pennant.position.set(0, 1.44, -0.25);
-      pennant.rotation.y = Math.PI / 2 + 0.15;
-      pennant.rotation.x = 0.08;
-      flagGroup.add(pennant);
-
-      const flagHoistRib = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.24, 6), goldTrimMat);
-      flagHoistRib.position.set(0, 1.33, -0.24);
-      flagGroup.add(flagHoistRib);
-
-      boat.add(flagGroup);
-
-      // 6. Traditional Bamboo-Rib Canopy with Rolled Curtains (乌篷双层竹篷)
-      // 5 Curved bamboo arch hoops spanning port to starboard (横向拱形篷弓)
-      const canopyZs = [-0.95, -0.48, 0.0, 0.48, 0.95];
-      canopyZs.forEach((cz) => {
-        // Torus in X-Y plane arches over the boat from port (-X) to starboard (+X)
-        const arch = new THREE.Mesh(new THREE.TorusGeometry(0.83, 0.034, 8, 20, Math.PI), darkWoodMat);
-        arch.position.set(0, 0.54, cz);
-        boat.add(arch);
-
-        // Rattan binding wraps at gunwale bases
-        for (const bx of [-0.80, 0.80]) {
-          const wrap = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.08, 8), ropeHempMat);
-          wrap.position.set(bx, 0.55, cz);
-          boat.add(wrap);
-        }
-      });
-
-      // Longitudinal ridge beam along canopy apex
-      const ridgeBeam = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 2.02), darkWoodMat);
-      ridgeBeam.position.set(0, 1.37, 0);
-      boat.add(ridgeBeam);
-
-      // Bamboo woven interior ceiling lining (双层竹编内衬 - 沿Z轴纵向覆盖顶部拱廊，两端贯通)
-      const bambooCeiling = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.835, 0.835, 1.98, 24, 1, true, -Math.PI * 0.36, Math.PI * 0.72),
-        bambooWovenMat
-      );
-      bambooCeiling.rotation.x = -Math.PI / 2;
-      bambooCeiling.position.set(0, 0.54, 0);
-      boat.add(bambooCeiling);
-
-      // Weathered Canvas Top Awning (外层防水帆布面 - 顶部对称拱形，两端敞开不封堵视线)
-      const canvasAwning = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.855, 0.855, 2.04, 24, 1, true, -Math.PI * 0.37, Math.PI * 0.74),
-        canvasAwningMat
-      );
-      canvasAwning.rotation.x = -Math.PI / 2;
-      canvasAwning.position.set(0, 0.54, 0);
-      canvasAwning.castShadow = true;
-      boat.add(canvasAwning);
-
-      // Front & rear vermilion-lacquered arched canopy gable trim hoops (前后舱口朱漆封边拱圈)
-      for (const gz of [-1.01, 1.01]) {
-        const gableArch = new THREE.Mesh(
-          new THREE.TorusGeometry(0.852, 0.022, 8, 24, Math.PI * 0.74),
-          trimMat
-        );
-        gableArch.rotation.z = Math.PI * 0.13;
-        gableArch.position.set(0, 0.54, gz);
-        boat.add(gableArch);
-      }
-
-      // 6 Longitudinal bamboo battens (六道外层加固竹压条)
-      for (let bIdx = 0; bIdx < 6; bIdx++) {
-        const bAngle = Math.PI * 0.20 + (bIdx / 5) * Math.PI * 0.60;
-        const bpx = Math.cos(bAngle) * 0.855;
-        const bpy = 0.54 + Math.sin(bAngle) * 0.855;
-        const batten = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 2.02, 8), darkWoodMat);
-        batten.rotation.x = Math.PI / 2;
-        batten.position.set(bpx, bpy, 0);
-        boat.add(batten);
-      }
-
-      // Traditional Coolie Straw Hat (南洋工友竹编斗笠) hanging inside canopy
-      const hatGroup = new THREE.Group();
-      hatGroup.position.set(0.18, 1.12, 0.25);
-      hatGroup.rotation.z = 0.25;
-      hatGroup.rotation.x = 0.15;
-
-      const hatCord = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.24, 6), ropeHempMat);
-      hatCord.position.y = 0.12;
-      hatGroup.add(hatCord);
-
-      const hatCone = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.08, 16, 1, true), bambooWovenMat);
-      hatCone.castShadow = true;
-      hatGroup.add(hatCone);
-
-      const hatRim = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.008, 6, 16), darkWoodMat);
-      hatRim.rotation.x = Math.PI / 2;
-      hatRim.position.y = -0.04;
-      hatGroup.add(hatRim);
-      boat.add(hatGroup);
-
-      // Rolled-up Canvas Rain Curtains (侧卷帆布帘) along port and starboard eaves
-      for (const cx of [-0.78, 0.78]) {
-        const curtain = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.02, 10), rolledCurtainMat);
-        curtain.rotation.x = Math.PI / 2;
-        curtain.position.set(cx, 0.94, 0);
-        curtain.castShadow = true;
-        boat.add(curtain);
-
-        // Tie-down cords securing the rolled curtain at each hoop
-        canopyZs.forEach((cz) => {
-          const tieCord = new THREE.Mesh(new THREE.TorusGeometry(0.056, 0.008, 6, 12), ropeHempMat);
-          tieCord.position.set(cx, 0.94, cz);
-          boat.add(tieCord);
-        });
-      }
-
-      // Hanging Brass Hurricane Storm Lantern (马灯) with amber glass and warm point light
-      const lanternGroup = new THREE.Group();
-      lanternGroup.position.set(0, 1.15, 0);
-
-      // Brass hanging loop
-      const loop = new THREE.Mesh(new THREE.TorusGeometry(0.035, 0.006, 6, 12), brassMat);
-      lanternGroup.add(loop);
-
-      // Brass top cap & fuel fount
-      const topCap = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 0.05, 10), brassMat);
-      topCap.position.y = -0.04;
-      lanternGroup.add(topCap);
-
-      const globe = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.10, 10), lanternGlassMat);
-      globe.position.y = -0.11;
-      lanternGroup.add(globe);
-
-      const fount = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.08, 0.05, 10), brassMat);
-      fount.position.y = -0.18;
-      lanternGroup.add(fount);
-
-      // Warm amber lantern point light on flagship bumboat
-      if (boatIdx === 1) {
-        const lanternLight = new THREE.PointLight(0xff9933, 1.35, 9.0);
-        lanternLight.position.set(0, -0.11, 0);
-        lanternGroup.add(lanternLight);
-        this.pointLights.push(lanternLight);
-      }
-
-      boat.add(lanternGroup);
-
-      // 7. Authentic Auspicious Dragon Water Eyes (三色醒狮水眼 - 贴合艏部弧形外船腮)
-      for (const eyeDir of [-1, 1]) {
-        const eyeGroup = new THREE.Group();
-        // Flush against the exterior curved bow cheek at z = 1.72, y = 0.55, x = ±0.61
-        eyeGroup.position.set(eyeDir * 0.61, 0.55, 1.72);
-        eyeGroup.rotation.y = eyeDir > 0 ? -0.38 : 0.38;
-        eyeGroup.rotation.z = eyeDir > 0 ? -0.15 : 0.15;
-
-        // Carved wooden mounting plaque
-        const plaque = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.028, 16), darkWoodMat);
-        plaque.rotation.z = Math.PI / 2;
-        eyeGroup.add(plaque);
-
-        // White outer sclera disc
-        const sclera = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.135, 0.036, 16), eyeWhiteMat);
-        sclera.rotation.z = Math.PI / 2;
-        eyeGroup.add(sclera);
-
-        // Vermilion red iris ring
-        const iris = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.095, 0.042, 16), eyeRedMat);
-        iris.rotation.z = Math.PI / 2;
-        eyeGroup.add(iris);
-
-        // Gold border ring
-        const goldRing = new THREE.Mesh(new THREE.TorusGeometry(0.098, 0.009, 8, 16), goldTrimMat);
-        goldRing.rotation.y = Math.PI / 2;
-        goldRing.position.x = eyeDir * 0.018;
-        eyeGroup.add(goldRing);
-
-        // Obsidian black pupil (offset forward toward bow and slightly down)
-        const pupil = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.048, 0.048, 16), eyeBlackMat);
-        pupil.rotation.z = Math.PI / 2;
-        pupil.position.set(0, -0.008, 0.022);
-        eyeGroup.add(pupil);
-
-        // Carved wooden brow ridge (眉弓木)
-        const brow = new THREE.Mesh(new THREE.TorusGeometry(0.145, 0.016, 6, 12, Math.PI * 0.7), darkWoodMat);
-        brow.rotation.y = Math.PI / 2;
-        brow.rotation.z = -Math.PI * 0.15;
-        brow.position.set(eyeDir * 0.015, 0.04, 0);
-        eyeGroup.add(brow);
-
-        boat.add(eyeGroup);
-      }
-
-      // 8. Authentic Historic Cargo Stacked in Open Hold
-      // Colonial Tea Export Crate
-      const crate1 = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.42, 0.52), crateTeaMat);
-      crate1.position.set(-0.28, 0.35, -0.35);
-      crate1.castShadow = true;
-      crate1.receiveShadow = true;
-      boat.add(crate1);
-
-      // Malacca Spices Crate
-      const crate2 = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.38, 0.46), crateSpiceMat);
-      crate2.position.set(0.26, 0.33, -0.40);
-      crate2.castShadow = true;
-      crate2.receiveShadow = true;
-      boat.add(crate2);
-
-      // Smaller top crate angled on top
-      const crate3 = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.30, 0.38), crateTeaMat);
-      crate3.position.set(-0.24, 0.71, -0.32);
-      crate3.rotation.y = 0.12;
-      crate3.castShadow = true;
-      boat.add(crate3);
-
-      // Burlap Jute Spice & Rice Sacks
-      const sackPositions = [
-        { x: 0.22, y: 0.28, z: 0.38, scale: [1.2, 0.8, 1.0] as [number, number, number], rot: 0.1 },
-        { x: -0.15, y: 0.28, z: 0.42, scale: [1.1, 0.85, 1.1] as [number, number, number], rot: -0.2 },
-        { x: 0.05, y: 0.48, z: 0.35, scale: [1.15, 0.75, 1.0] as [number, number, number], rot: 0.35 }
-      ];
-      sackPositions.forEach((sp) => {
-        const sack = new THREE.Mesh(new THREE.DodecahedronGeometry(0.24), burlapSackMat);
-        sack.scale.set(...sp.scale);
-        sack.position.set(sp.x, sp.y, sp.z);
-        sack.rotation.y = sp.rot;
-        sack.castShadow = true;
-        boat.add(sack);
-
-        // Tied gathered neck bunch on sack
-        const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.08, 0.08, 8), ropeHempMat);
-        neck.position.set(sp.x, sp.y + 0.14, sp.z);
-        boat.add(neck);
-      });
-
-      // Oak Rum / Water Cask
-      const barrelGroup = new THREE.Group();
-      barrelGroup.position.set(-0.28, 0.34, 0.70);
-
-      const barrelBody = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.44, 14), woodPlankMat);
-      barrelBody.castShadow = true;
-      barrelGroup.add(barrelBody);
-
-      for (const by of [-0.15, 0, 0.15]) {
-        const hoop = new THREE.Mesh(new THREE.TorusGeometry(0.182, 0.008, 6, 16), ironHardwareMat);
-        hoop.rotation.x = Math.PI / 2;
-        hoop.position.y = by;
-        barrelGroup.add(hoop);
-      }
-      boat.add(barrelGroup);
-
-      // 9. Weathered Rubber Tire Fenders with Tread Ridges & Chain Links
-      const tireConfigs = [
-        { x: -0.83, y: 0.42, z: 0.70, angle: -0.08 },
-        { x: -0.80, y: 0.44, z: -0.70, angle: 0.06 },
-        { x: 0.83, y: 0.42, z: 0.70, angle: 0.08 },
-        { x: 0.80, y: 0.44, z: -0.70, angle: -0.06 }
-      ];
-      tireConfigs.forEach((tc) => {
-        const tireGroup = new THREE.Group();
-        tireGroup.position.set(tc.x, tc.y, tc.z);
-        tireGroup.rotation.y = Math.PI / 2 + tc.angle;
-
-        // Tire torus casing
-        const tire = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.065, 10, 20), tireRubberMat);
-        tire.castShadow = true;
-        tireGroup.add(tire);
-
-        // Recessed inner rim
-        const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.10, 0.10, 0.04, 12), ironHardwareMat);
-        rim.rotation.x = Math.PI / 2;
-        tireGroup.add(rim);
-
-        // Suspension steel chain links
-        for (const cx of [-0.04, 0.04]) {
-          const chain = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.22, 6), ironHardwareMat);
-          chain.position.set(cx, 0.16, 0);
-          tireGroup.add(chain);
-        }
-
-        boat.add(tireGroup);
-      });
-
-      this.sampanBoats.push(outerBoat);
-      this.root.add(outerBoat);
-
-      // 10. Dynamic Physical Catenary Mooring Ropes (柔性系泊悬链线缆绳)
-      const segments = 8;
-      const ropeGeo = new THREE.BufferGeometry();
-      const ropePos = new Float32Array((segments + 1) * 3);
-      ropeGeo.setAttribute("position", new THREE.BufferAttribute(ropePos, 3));
-      const ropeMat = new THREE.LineBasicMaterial({ color: 0x6e5234, linewidth: 2 });
-      const ropeLine = new THREE.Line(ropeGeo, ropeMat);
-      ropeLine.name = `mooringRope_${boatConfigs.indexOf(cfg)}`;
-      this.root.add(ropeLine);
-
-      const anchorCoords = [
-        new THREE.Vector3(-16.4, 0.95, -1.15),
-        new THREE.Vector3(-8.4, 0.95, -1.05),
-        new THREE.Vector3(9.6, 0.95, -1.15)
-      ];
-
-      this.mooringRopes.push({
-        line: ropeLine,
-        positions: ropePos,
-        boatIdx: boatConfigs.indexOf(cfg),
-        anchorWorld: anchorCoords[boatConfigs.indexOf(cfg)] || new THREE.Vector3(cfg.x - 2.4, 0.95, -1.15),
-        bittLocal: new THREE.Vector3(-2.15, 0.72, -0.35)
-      });
     });
   }
-/* -------------------------------------------------------------- */
+
+  /* -------------------------------------------------------------- */
   /* 12. Floating River Lanterns (八角水上祈福河灯 - 莲花木筏与烛光) */
   /* -------------------------------------------------------------- */
   private buildFloatingLanterns() {
@@ -6631,10 +5305,9 @@ export class World3DEnvironment {
 
     for (let i = 0; i < 7; i++) {
       const lantern = new THREE.Group();
-      const basePos = {
-        x: -18 + i * 4.5 + Math.random() * 2,
-        z: 1.2 + Math.random() * 2.8
-      };
+      const x = -18 + i * 4.5 + Math.random() * 2;
+      const z = 1.2 + Math.random() * 2.8;
+      const basePos = { x, z: openWaterZ(x, z, 0.68) };
       this.lanternBasePositions.push(basePos);
       lantern.position.set(basePos.x, 0.28, basePos.z);
 
@@ -6741,16 +5414,16 @@ export class World3DEnvironment {
   private buildFoliageAndLamps() {
     const trunkMat = new THREE.MeshStandardMaterial({
       map: getBanyanBarkTexture(),
-      color: 0xc2aa90,
-      roughness: 0.86
+      color: 0xcccac1,
+      roughness: 0.91
     });
     const frondMat = new THREE.MeshStandardMaterial({ color: 0x286234, roughness: 0.58 });
-    const orchidMat = new THREE.MeshStandardMaterial({ color: 0xdf528a, roughness: 0.5 });
+    const orchidMat = new THREE.MeshStandardMaterial({ color: 0xc577a0, roughness: 0.5 });
     const orchidLeafMat = new THREE.MeshStandardMaterial({ color: 0x1b4522, roughness: 0.65 });
     const coconutMat = new THREE.MeshStandardMaterial({ color: 0x483620, roughness: 0.85 });
     const reedMat = new THREE.MeshStandardMaterial({ color: 0x385c2b, roughness: 0.75 });
     const cattailMat = new THREE.MeshStandardMaterial({ color: 0x4d2d18, roughness: 0.9 });
-    const bougainvilleaMat = new THREE.MeshStandardMaterial({ color: 0xd8296a, roughness: 0.65 });
+    const potFlowers = createBougainvillea(1831);
     const lampPostMat = new THREE.MeshStandardMaterial({ color: 0x1f2624, roughness: 0.5, metalness: 0.8 });
     const glassMat = new THREE.MeshStandardMaterial({
       color: 0xffeaae,
@@ -6767,7 +5440,21 @@ export class World3DEnvironment {
     /* 13.1 Centennial Banyan Tree (绞杀古榕树与附生兰花蕨类生态)      */
     /* ============================================================== */
     const banyanGroup = new THREE.Group();
-    banyanGroup.position.set(-2, 1.0, -18);
+    banyanGroup.position.set(-3, 1, -24);
+    const gardenKerb = new THREE.Mesh(
+      new THREE.CylinderGeometry(1, 1, 0.12, 52),
+      new THREE.MeshStandardMaterial({ color: 0x827b67, map: getSurfaceFinish("limestone"), roughness: 0.88 })
+    );
+    gardenKerb.scale.set(5.45, 1, 4.4);
+    gardenKerb.position.y = 0.045;
+    const rootBed = new THREE.Mesh(
+      new THREE.CylinderGeometry(1, 1, 0.035, 52),
+      new THREE.MeshStandardMaterial({ color: 0x536541, map: getSurfaceFinish("limewash"), roughness: 0.98 })
+    );
+    rootBed.scale.set(5.28, 1, 4.23);
+    rootBed.position.y = 0.105;
+    rootBed.receiveShadow = gardenKerb.receiveShadow = true;
+    banyanGroup.add(gardenKerb, rootBed);
 
     // Helper: Loft an organic tapering spline branch/root with bark fluting
     const buildOrganicSplineLimb = (
@@ -6778,7 +5465,8 @@ export class World3DEnvironment {
       radialSegs: number,
       fluteAmp = 0.08,
       fluteFreq = 6,
-      verticalScale = 1.0
+      verticalScale = 1.0,
+      swell?: (t: number) => number
     ): THREE.BufferGeometry => {
       const positions: number[] = [];
       const uvs: number[] = [];
@@ -6790,7 +5478,7 @@ export class World3DEnvironment {
       for (let j = 0; j <= tubularSegs; j++) {
         const v = j / tubularSegs;
         curve.getPointAt(v, pt);
-        const rBase = rStart * Math.pow(1 - v, 0.85) + rEnd * Math.pow(v, 0.85);
+        const rBase = (rStart * Math.pow(1 - v, 0.85) + rEnd * Math.pow(v, 0.85)) * (swell?.(v) ?? 1);
         const N = frames.normals[j];
         const B = frames.binormals[j];
 
@@ -6826,22 +5514,21 @@ export class World3DEnvironment {
       return geo;
     };
 
-    // 1. Sculpted Gnarled Fluted Central Banyan Trunk Core (28x24 multi-ring organic loft)
-    const coreRadial = 28;
-    const coreRings = 24;
+    // Fluted central trunk, tapering into an upright leader.
+    const coreRadial = 44;
+    const coreRings = 32;
     const corePositions: number[] = [];
     const coreUvs: number[] = [];
     const coreIndices: number[] = [];
     for (let j = 0; j <= coreRings; j++) {
       const v = j / coreRings;
-      const y = v * 4.55;
-      // Flared basal root collar -> gnarled waist -> tapered crown fork tucked cleanly inside foliage
-      const baseR =
-        1.55 * Math.pow(1 - v, 2.2) +
-        0.78 * 2 * v * (1 - v) +
-        0.64 * Math.pow(v, 2.0);
-      const twistX = Math.sin(v * Math.PI * 1.4) * 0.14;
-      const twistZ = Math.cos(v * Math.PI * 1.2) * 0.12;
+      const y = v * 5.35;
+      // The last rings bend into the central ascending leader; a vanishing
+      // cross-section prevents an exposed, horizontal stump below the forks.
+      const fork = THREE.MathUtils.smoothstep(v, 0.58, 1);
+      const baseR = (0.74 + 0.81 * Math.pow(1 - v, 3.8)) * (1 - 0.98 * fork);
+      const twistX = Math.sin(v * Math.PI * 1.4) * 0.14 + 0.77 * fork;
+      const twistZ = Math.cos(v * Math.PI * 1.2) * 0.12 * (1 - fork);
 
       for (let i = 0; i <= coreRadial; i++) {
         const u = i / coreRadial;
@@ -6880,40 +5567,27 @@ export class World3DEnvironment {
     coreTrunkMesh.receiveShadow = true;
     banyanGroup.add(coreTrunkMesh);
 
-    // 2. 6 Helical Entwining Strangler Trunks (螺旋绞杀融合主干柱)
-    for (let p = 0; p < 6; p++) {
-      const baseAng = (p / 6) * Math.PI * 2;
-      const stranglerCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(Math.cos(baseAng) * 1.65, 0.0, Math.sin(baseAng) * 1.65),
-        new THREE.Vector3(Math.cos(baseAng + 0.35) * 1.05, 1.5, Math.sin(baseAng + 0.35) * 1.05),
-        new THREE.Vector3(Math.cos(baseAng + 0.72) * 0.82, 3.1, Math.sin(baseAng + 0.72) * 0.82),
-        new THREE.Vector3(Math.cos(baseAng + 1.05) * 0.96, 4.55, Math.sin(baseAng + 1.05) * 0.96)
-      ]);
-      const pillarGeo = buildOrganicSplineLimb(stranglerCurve, 0.42, 0.22, 20, 14, 0.12, 5, 1.0);
-      const pillar = new THREE.Mesh(pillarGeo, trunkMat);
-      pillar.castShadow = true;
-      pillar.receiveShadow = true;
-      banyanGroup.add(pillar);
-    }
-
-    // 3. 8 S-Curved Fluted Plank Buttress Roots (放射状蜿蜒板根网络) hugging the earth
+    // Eight curved buttress roots fan out to the edge of the bed.
     for (let b = 0; b < 8; b++) {
       const angle = (b / 8) * Math.PI * 2 + 0.22;
       const sideBend = (b % 2 === 0 ? 1 : -1) * 0.22;
       const buttressCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(Math.cos(angle) * 0.72, 2.85, Math.sin(angle) * 0.72),
+        new THREE.Vector3(Math.cos(angle - 0.08) * 0.17, 3.58 + 0.26 * Math.sin(3 * angle), Math.sin(angle - 0.08) * 0.17),
+        new THREE.Vector3(Math.cos(angle) * 0.72, 2.68 + 0.14 * Math.sin(angle), Math.sin(angle) * 0.72),
         new THREE.Vector3(Math.cos(angle + sideBend * 0.4) * 1.35, 1.45, Math.sin(angle + sideBend * 0.4) * 1.35),
         new THREE.Vector3(Math.cos(angle + sideBend * 0.8) * 2.25, 0.48, Math.sin(angle + sideBend * 0.8) * 2.25),
         new THREE.Vector3(Math.cos(angle + sideBend) * 3.15, 0.06, Math.sin(angle + sideBend) * 3.15)
       ]);
-      const buttressGeo = buildOrganicSplineLimb(buttressCurve, 0.36, 0.09, 18, 12, 0.14, 4, 1.65);
+      const buttressGeo = buildOrganicSplineLimb(buttressCurve, 0.45, 0.07, 26, 14, 0.13, 4, 1.58,
+        t => 0.12 + 0.88 * THREE.MathUtils.smoothstep(t, 0, 0.32));
       const buttress = new THREE.Mesh(buttressGeo, trunkMat);
       buttress.castShadow = true;
       buttress.receiveShadow = true;
       banyanGroup.add(buttress);
     }
 
-    // 4. 6 Sweeping Gnarled Major Boughs (虬曲苍劲大主枝) arching outward into the crown
+    // Each strangler column continues to the end of its own scaffold bough.
+    // The leafy twigs and suspended roots sample the upper portion of this path.
     const branchConfigs = [
       { angle: 0.5, len: 4.2, yEnd: 5.55 },
       { angle: 1.6, len: 3.9, yEnd: 5.35 },
@@ -6922,6 +5596,7 @@ export class World3DEnvironment {
       { angle: 4.8, len: 4.2, yEnd: 5.40 },
       { angle: 5.8, len: 4.0, yEnd: 5.50 }
     ];
+    const scaffold: THREE.CatmullRomCurve3[] = [];
     branchConfigs.forEach((bc, idx) => {
       const sway = (idx % 2 === 0 ? 1 : -1) * 0.18;
       const boughCurve = new THREE.CatmullRomCurve3([
@@ -6930,65 +5605,91 @@ export class World3DEnvironment {
         new THREE.Vector3(Math.cos(bc.angle + sway) * (bc.len * 0.78), bc.yEnd - 0.15, Math.sin(bc.angle + sway) * (bc.len * 0.78)),
         new THREE.Vector3(Math.cos(bc.angle + sway * 0.7) * bc.len, bc.yEnd, Math.sin(bc.angle + sway * 0.7) * bc.len)
       ]);
-      const boughGeo = buildOrganicSplineLimb(boughCurve, 0.44, 0.14, 18, 12, 0.10, 5, 1.0);
+      scaffold.push(boughCurve);
+      const foot = idx * Math.PI / 3;
+      const columnAndBough = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(Math.cos(foot) * 1.65, -0.09, Math.sin(foot) * 1.65),
+        new THREE.Vector3(Math.cos(foot + 0.35) * 1.05, 1.5, Math.sin(foot + 0.35) * 1.05),
+        new THREE.Vector3(Math.cos(foot + 0.69) * 0.71, 3.0 + 0.22 * Math.sin(foot), Math.sin(foot + 0.69) * 0.71),
+        ...boughCurve.points
+      ]);
+      const boughGeo = buildOrganicSplineLimb(columnAndBough, 0.46, 0.085, 40, 18, 0.105, 5, 1,
+        t => 1 + 0.29 * Math.exp(-((t - 0.43) ** 2) / 0.019));
       const branch = new THREE.Mesh(boughGeo, trunkMat);
       branch.castShadow = true;
       branch.receiveShadow = true;
       banyanGroup.add(branch);
     });
 
-    // Epiphytic Bird's-Nest Ferns (附生鸟巢蕨) in bough crotches
-    for (const [fx, fy, fz] of [
-      [1.1, 4.8, 0.8],
-      [-1.2, 4.6, -0.6],
-      [0.4, 5.2, -1.3],
-      [-0.8, 5.0, 1.2]
-    ]) {
-      const fernGroup = new THREE.Group();
-      fernGroup.position.set(fx, fy, fz);
-
-      const crown = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 10), new THREE.MeshBasicMaterial({ color: 0x121008 }));
-      fernGroup.add(crown);
-
-      for (let lf = 0; lf < 9; lf++) {
-        const leafAngle = (lf / 9) * Math.PI * 2;
-        const frondCurve = new THREE.CatmullRomCurve3([
-          new THREE.Vector3(0, 0.04, 0),
-          new THREE.Vector3(Math.cos(leafAngle) * 0.18, 0.24, Math.sin(leafAngle) * 0.18),
-          new THREE.Vector3(Math.cos(leafAngle) * 0.36, 0.32, Math.sin(leafAngle) * 0.36)
-        ]);
-        const frondGeo = new THREE.TubeGeometry(frondCurve, 8, 0.032, 6, false);
-        frondGeo.scale(1.0, 0.45, 1.0);
-        const frond = new THREE.Mesh(frondGeo, frondMat);
-        fernGroup.add(frond);
+    // Fern rosettes and orchids sit on the bark of the actual rising limbs.
+    const epiphyteLeaf = new THREE.BufferGeometry();
+    const bladePositions: number[] = [], bladeIndices: number[] = [];
+    for (let row = 0; row <= 8; row++) {
+      const t = row / 8;
+      const width = 0.105 * Math.sin(Math.PI * t) ** 0.76;
+      for (const edge of [-1, 0, 1]) {
+        bladePositions.push(edge * width, t * 0.53 - t * t * 0.34 + Math.abs(edge) * width * 0.32, t * t * 0.52);
+        if (edge > -1 && row) {
+          const v = row * 3 + edge + 1;
+          bladeIndices.push(v - 4, v - 3, v - 1, v - 3, v, v - 1);
+        }
       }
-      banyanGroup.add(fernGroup);
+    }
+    epiphyteLeaf.setAttribute("position", new THREE.Float32BufferAttribute(bladePositions, 3));
+    epiphyteLeaf.setIndex(bladeIndices);
+    epiphyteLeaf.computeVertexNormals();
+    orchidLeafMat.side = THREE.DoubleSide;
+    for (const [index, fraction] of [[0, 0.33], [2, 0.39], [3, 0.5], [5, 0.42]]) {
+      const rosette = new THREE.Group();
+      rosette.position.copy(scaffold[index].getPoint(fraction));
+      rosette.position.y += 0.22;
+      for (let i = 0; i < 11; i++) {
+        const leaf = new THREE.Mesh(epiphyteLeaf, orchidLeafMat);
+        leaf.rotation.set(-0.24 + 0.35 * Math.sin(i * 1.6), i * 2.4, 0, "YXZ");
+        leaf.scale.setScalar(0.74 + 0.32 * Math.sin(i * 2.83));
+        rosette.add(leaf);
+      }
+      banyanGroup.add(rosette);
+    }
+    const petal = new THREE.SphereGeometry(1, 9, 6);
+    const orchidLip = new THREE.MeshStandardMaterial({ color: 0xe7b88c, roughness: 0.64 });
+    for (const [index, fraction] of [[1, 0.28], [4, 0.45]]) {
+      const spray = new THREE.Group();
+      spray.position.copy(scaffold[index].getPoint(fraction));
+      spray.rotation.y = branchConfigs[index].angle;
+      const cane = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 0.14, 0), new THREE.Vector3(0.19, 0.3, 0.06),
+        new THREE.Vector3(0.43, 0.22, 0.11), new THREE.Vector3(0.65, 0.04, 0.14)
+      ]);
+      spray.add(new THREE.Mesh(new THREE.TubeGeometry(cane, 10, 0.009, 5, false), orchidLeafMat));
+      for (let fl = 0; fl < 5; fl++) {
+        const flower = new THREE.Group();
+        flower.position.copy(cane.getPoint(0.43 + fl * 0.14));
+        flower.rotation.set(-0.2, fl % 2 ? 0.95 : -0.75, fl * 0.68);
+        for (let k = 0; k < 5; k++) {
+          const a = k * Math.PI * 2 / 5;
+          const lobe = new THREE.Mesh(petal, orchidMat);
+          lobe.scale.set(0.019, 0.032, 0.008);
+          lobe.position.set(-Math.sin(a) * 0.023, Math.cos(a) * 0.023, 0.013);
+          lobe.rotation.z = a;
+          flower.add(lobe);
+        }
+        const lip = new THREE.Mesh(petal, orchidLip);
+        lip.scale.set(0.014, 0.012, 0.016);
+        lip.position.set(0, -0.005, 0.022);
+        flower.add(lip);
+        spray.add(flower);
+      }
+      banyanGroup.add(spray);
     }
 
-    // Epiphytic Wild Dendrobium Orchids (野生石斛兰花簇)
-    for (const [ox, oy, oz] of [
-      [1.6, 4.7, -0.8],
-      [-1.4, 4.7, 0.9]
-    ]) {
-      const orchidGroup = new THREE.Group();
-      orchidGroup.position.set(ox, oy, oz);
-
-      for (let fl = 0; fl < 6; fl++) {
-        const blossom = new THREE.Mesh(new THREE.SphereGeometry(0.065, 10, 10), orchidMat);
-        blossom.position.set(Math.sin(fl * 1.2) * 0.16, -fl * 0.11, Math.cos(fl * 1.2) * 0.16);
-        orchidGroup.add(blossom);
-      }
-      banyanGroup.add(orchidGroup);
-    }
-
-    // 5. 16 Sinuous Hanging Aerial Root Pendulums (垂挂气生根须帘幕 - 带自然弯曲与分叉根梢)
+    // Aerial roots hang from measured positions on the scaffold branches.
     for (let r = 0; r < 16; r++) {
-      const angle = (r / 16) * Math.PI * 2 + (r % 3) * 0.15;
-      const radius = 1.45 + (r % 5) * 0.44;
+      const branch = scaffold[r % scaffold.length];
+      const fraction = 0.27 + ((r * 7) % 17) / 25;
       const rootPivot = new THREE.Group();
-      rootPivot.position.set(Math.cos(angle) * radius, 5.0 + (r % 3) * 0.22, Math.sin(angle) * radius);
-
-      const rootLen = 4.3 + (r % 4) * 0.38;
+      rootPivot.position.copy(branch.getPoint(fraction));
+      const rootLen = Math.min(rootPivot.position.y - 0.12, 1.8 + (r % 6) * 0.65);
       const waveA = (r % 2 === 0 ? 1 : -1) * 0.08;
       const rootCurve = new THREE.CatmullRomCurve3([
         new THREE.Vector3(0, 0, 0),
@@ -7007,91 +5708,10 @@ export class World3DEnvironment {
       banyanGroup.add(rootPivot);
     }
 
-    // 6. Sunlit Stratified Tropical Botanical Cloud Canopy Clusters (14 clusters exposing gnarled boughs cleanly!)
-    const canopyConfigs = [
-      // Lower outer umbrella pads (rich jade-emerald, lifted slightly so gnarled boughs & aerial roots shine)
-      { pos: [-3.4, 5.75, 1.9], rad: 2.35, col: 0x2c6e38 },
-      { pos: [3.2, 5.65, -2.1], rad: 2.50, col: 0x2c6e38 },
-      { pos: [-2.2, 5.85, -2.9], rad: 2.30, col: 0x347b40 },
-      { pos: [2.8, 5.80, 2.5], rad: 2.45, col: 0x347b40 },
-      { pos: [-3.6, 5.65, -0.6], rad: 2.15, col: 0x2c6e38 },
-      { pos: [3.5, 5.75, 0.8], rad: 2.25, col: 0x347b40 },
-      // Mid canopy foliage tiers (warm sunlit tropical emerald)
-      { pos: [0, 6.75, 0], rad: 3.15, col: 0x3e8d48 },
-      { pos: [-2.1, 6.55, 1.1], rad: 2.65, col: 0x43944c },
-      { pos: [1.9, 6.65, -0.9], rad: 2.75, col: 0x489c50 },
-      { pos: [0.7, 6.85, 1.9], rad: 2.35, col: 0x489c50 },
-      { pos: [-1.3, 6.65, -1.9], rad: 2.30, col: 0x3e8d48 },
-      // Upper crown sunlit chartreuse-lime apex
-      { pos: [-0.9, 7.75, 0.5], rad: 2.15, col: 0x56ad59 },
-      { pos: [1.0, 7.85, -0.4], rad: 2.05, col: 0x60b861 },
-      { pos: [0, 8.15, 0], rad: 1.90, col: 0x6ec66b }
-    ];
-    const banyanLeafTex = getBanyanLeafTexture();
-    canopyConfigs.forEach((cfg, cIdx) => {
-      const mat = new THREE.MeshStandardMaterial({
-        map: banyanLeafTex,
-        color: cfg.col,
-        emissive: 0x103018,
-        emissiveIntensity: 0.18,
-        roughness: 0.72
-      });
-      // High-resolution indexed organic botanical cloud pad (smooth normals + harmonic lobing!)
-      const foliageGeo = new THREE.SphereGeometry(cfg.rad, 24, 18);
-      const posAttr = foliageGeo.attributes.position;
-      for (let k = 0; k < posAttr.count; k++) {
-        const vx = posAttr.getX(k);
-        const vy = posAttr.getY(k);
-        const vz = posAttr.getZ(k);
-        const ang = Math.atan2(vz, vx);
-        const lobe =
-          1 +
-          0.08 * Math.sin(ang * 5 + cIdx * 1.3) +
-          0.05 * Math.cos(vy * 2.4 + ang * 3);
-        // Flatten underside slightly more than upper dome for natural umbrella banyan foliage pads
-        const yFactor = vy < 0 ? 0.34 : 0.46;
-        posAttr.setXYZ(k, vx * 1.44 * lobe, vy * yFactor * lobe, vz * 1.38 * lobe);
-      }
-      foliageGeo.computeVertexNormals();
-
-      const foliageMesh = new THREE.Mesh(foliageGeo, mat);
-      foliageMesh.position.set(cfg.pos[0], cfg.pos[1], cfg.pos[2]);
-      foliageMesh.castShadow = true;
-      foliageMesh.receiveShadow = true;
-
-      // Add 3 billowy sub-cluster puffs around each pad for rich layered botanical depth
-      for (let sub = 0; sub < 3; sub++) {
-        const sAng = (sub / 3) * Math.PI * 2 + cIdx * 0.7;
-        const puffGeo = new THREE.SphereGeometry(cfg.rad * 0.52, 14, 12);
-        puffGeo.scale(1.35, 0.48, 1.28);
-        const puff = new THREE.Mesh(puffGeo, mat);
-        puff.position.set(
-          Math.cos(sAng) * cfg.rad * 0.58,
-          (sub % 2 === 0 ? 0.14 : -0.08) * cfg.rad,
-          Math.sin(sAng) * cfg.rad * 0.58
-        );
-        puff.castShadow = true;
-        puff.receiveShadow = true;
-        foliageMesh.add(puff);
-      }
-
-      this.banyanCanopies.push(foliageMesh);
-      banyanGroup.add(foliageMesh);
-
-      // Curved organic secondary bough reaching out to this canopy pad
-      const boughLen = Math.hypot(cfg.pos[0], cfg.pos[2]);
-      if (boughLen > 0.8) {
-        const subCurve = new THREE.CatmullRomCurve3([
-          new THREE.Vector3(cfg.pos[0] * 0.18, 4.3, cfg.pos[2] * 0.18),
-          new THREE.Vector3(cfg.pos[0] * 0.55, (4.3 + cfg.pos[1]) * 0.5, cfg.pos[2] * 0.55),
-          new THREE.Vector3(cfg.pos[0] * 0.88, cfg.pos[1] - 0.18, cfg.pos[2] * 0.88)
-        ]);
-        const boughGeo = buildOrganicSplineLimb(subCurve, 0.22, 0.08, 12, 10, 0.08, 4, 1.0);
-        const bough = new THREE.Mesh(boughGeo, trunkMat);
-        bough.castShadow = true;
-        banyanGroup.add(bough);
-      }
-    });
+    this.banyanCanopies = createBanyanCrown(scaffold);
+    banyanGroup.add(...this.banyanCanopies);
+    banyanGroup.name = "Heritage banyan";
+    banyanGroup.userData.canopyDetail = true;
 
     // Warm heritage uplight illuminating the ancient banyan roots and lower canopy dome
     const banyanUplight = new THREE.PointLight(0xffcf78, 1.35, 14);
@@ -7099,19 +5719,21 @@ export class World3DEnvironment {
     banyanGroup.add(banyanUplight);
     this.pointLights.push(banyanUplight);
 
+    batchArchitecture(banyanGroup, [...this.banyanAerialRoots, ...this.banyanCanopies]);
     this.root.add(banyanGroup);
 
     /* ============================================================== */
     /* 13.2 Sculpted Nanyang Coconut Palms (有机弧形椰林与下垂羽状椰叶) */
     /* ============================================================== */
     const palmPositions = [
-      [-14.2, 1.0, -4.8, 0.22],
-      [12.0, 1.0, -16.0, -0.20],
-      [-5.0, 1.0, 16.5, 0.16],
-      [15.0, 1.0, 7.2, -0.18]
+      [-28.4, 1, -4.6, 0.22],
+      [16.8, 1.0, -21.5, -0.20],
+      [-19.6, 1, quay.southWater + 14.5, 0.16],
+      [15.0, 1, quay.southWater + 7.95, -0.18]
     ];
     const upAxis = new THREE.Vector3(0, 1, 0);
-    palmPositions.forEach(([tx, ty, tz, tilt]) => {
+    const palmLeaves = coconutLeafMaterial();
+    palmPositions.forEach(([tx, ty, tz, tilt], index) => {
       const palmGroup = new THREE.Group();
       palmGroup.position.set(tx, ty, tz);
 
@@ -7178,112 +5800,13 @@ export class World3DEnvironment {
         crownGroup.add(coconut);
       }
 
-      // 13 Graceful Arching & Drooping Feathered Pinnate Palm Fronds (single unified V-ribbon BufferGeometry per frond — zero toothpick sticks!)
-      const buildPalmFrondBladeGeo = (length: number, archLift: number, droopEnd: number): THREE.BufferGeometry => {
-        const positions: number[] = [];
-        const indices: number[] = [];
-
-        const spineCurve = new THREE.CatmullRomCurve3([
-          new THREE.Vector3(0, 0, 0),
-          new THREE.Vector3(length * 0.30, archLift, 0),
-          new THREE.Vector3(length * 0.68, archLift * 0.25 + droopEnd * 0.28, 0),
-          new THREE.Vector3(length, droopEnd, 0)
-        ]);
-
-        // Tapered central rachis rib + 22 pairs of dense overlapping curved ribbon leaflets
-        const pairs = 22;
-        let vOffset = 0;
-        for (let p = 1; p <= pairs; p++) {
-          const u = p / (pairs + 1);
-          const rootPt = spineCurve.getPoint(u);
-          const env = Math.sin(Math.pow(u, 0.75) * Math.PI);
-          const bladeLen = (0.22 + 0.68 * env) * (length / 2.4);
-          const bladeHalfW = 0.042 * (0.55 + 0.45 * env);
-          const sweepX = bladeLen * (0.34 + 0.28 * u);
-
-          for (const side of [-1, 1]) {
-            const midX = rootPt.x + sweepX * 0.48;
-            const midY = rootPt.y - bladeLen * 0.22;
-            const midZ = side * bladeLen * 0.56;
-
-            const tipX = rootPt.x + sweepX;
-            const tipY = rootPt.y - bladeLen * 0.68;
-            const tipZ = side * bladeLen * 0.92;
-
-            // 5-vertex tapered curved leaflet ribbon (2 quads -> 3 triangles)
-            positions.push(
-              rootPt.x - bladeHalfW * 0.6, rootPt.y + 0.015, side * 0.012,
-              rootPt.x + bladeHalfW * 0.6, rootPt.y + 0.015, side * 0.012,
-              midX - bladeHalfW, midY, midZ,
-              midX + bladeHalfW, midY, midZ,
-              tipX, tipY, tipZ
-            );
-
-            indices.push(
-              vOffset + 0, vOffset + 2, vOffset + 1,
-              vOffset + 1, vOffset + 2, vOffset + 3,
-              vOffset + 2, vOffset + 4, vOffset + 3
-            );
-            vOffset += 5;
-          }
-        }
-
-        const geo = new THREE.BufferGeometry();
-        geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-        geo.setIndex(indices);
-        geo.computeVertexNormals();
-        return geo;
-      };
-
-      const upperFrondGeo = buildPalmFrondBladeGeo(2.35, 0.48, -0.45);
-      const lowerFrondGeo = buildPalmFrondBladeGeo(2.55, 0.22, -0.96);
-      const palmUpperLeafMat = new THREE.MeshStandardMaterial({
-        color: 0x4ca64c,
-        roughness: 0.48,
-        side: THREE.DoubleSide
-      });
-      const palmLowerLeafMat = new THREE.MeshStandardMaterial({
-        color: 0x35823b,
-        roughness: 0.54,
-        side: THREE.DoubleSide
-      });
-
-      for (let f = 0; f < 13; f++) {
-        const isUpper = f < 6;
-        const fAng = isUpper
-          ? (f / 6) * Math.PI * 2 + 0.28
-          : ((f - 6) / 7) * Math.PI * 2;
-
-        const frondArm = new THREE.Group();
-        frondArm.position.y = isUpper ? 0.26 : 0.14;
-        frondArm.rotation.y = fAng;
-        frondArm.rotation.x = (f % 3 - 1) * 0.05;
-
-        const rachisCurve = new THREE.CatmullRomCurve3([
-          new THREE.Vector3(0, 0, 0),
-          new THREE.Vector3(0.72, isUpper ? 0.48 : 0.22, 0),
-          new THREE.Vector3(1.62, isUpper ? 0.02 : -0.22, 0),
-          new THREE.Vector3(isUpper ? 2.35 : 2.55, isUpper ? -0.45 : -0.96, 0)
-        ]);
-        const rachisMesh = new THREE.Mesh(
-          new THREE.TubeGeometry(rachisCurve, 12, 0.024, 6, false),
-          palmLowerLeafMat
-        );
-        rachisMesh.castShadow = true;
-        frondArm.add(rachisMesh);
-
-        const bladeMesh = new THREE.Mesh(
-          isUpper ? upperFrondGeo : lowerFrondGeo,
-          isUpper ? palmUpperLeafMat : palmLowerLeafMat
-        );
-        bladeMesh.castShadow = true;
-        bladeMesh.receiveShadow = true;
-        frondArm.add(bladeMesh);
-
-        crownGroup.add(frondArm);
-      }
-
+      const fronds = createCoconutCrown(72237 + index * 6851, palmLeaves);
+      this.palmCanopies.push(fronds);
+      crownGroup.add(fronds);
+      palmGroup.name = "Quayside coconut palm";
+      palmGroup.userData.canopyDetail = true;
       palmGroup.add(crownGroup);
+      batchArchitecture(palmGroup, [fronds]);
       this.root.add(palmGroup);
     });
 
@@ -7291,7 +5814,7 @@ export class World3DEnvironment {
     /* 13.3 Riverbank Wetland Flora & Water Reeds (沿岸挺水芦苇菖蒲)   */
     /* ============================================================== */
     const reedPatchPositions = [
-      [-12, 0.2, -0.6], [4, 0.2, -0.6], [-8, 0.2, 5.6], [8, 0.2, 5.6]
+      [-12, 0.2, -0.6], [4, 0.2, -0.6], [-8, 0.2, quay.southWater - 0.4], [8, 0.2, quay.southWater - 0.4]
     ];
     reedPatchPositions.forEach(([rx, ry, rz]) => {
       const patch = new THREE.Group();
@@ -7319,14 +5842,12 @@ export class World3DEnvironment {
     });
 
     // 13.4 Blooming Bougainvillea Courtyard Planters (南洋九重葛八角花坛与繁花灌木)
-    const bushLeafMat = new THREE.MeshStandardMaterial({ color: 0x224e28, roughness: 0.75 });
-    const bushCoralMat = new THREE.MeshStandardMaterial({ color: 0xf24a7a, roughness: 0.52 });
     const bushPlanterMat = new THREE.MeshStandardMaterial({ color: 0x6e503b, roughness: 0.8 });
     const bushRimMat = new THREE.MeshStandardMaterial({ color: 0x8a684f, roughness: 0.72 });
     const bushTrunkMat = new THREE.MeshStandardMaterial({ color: 0x453020, roughness: 0.88 });
 
     // Positioned cleanly on North Courtyard (-7.5) and South Riverfront Promenade (+7.8, never overlapping river water!)
-    for (const [bx, bz] of [[-13, -7.5], [6, -7.5], [14, 7.8], [-9, 7.8]]) {
+    for (const [bx, bz] of [[-31, -6.6], [4, -13], [13.4, quay.southWater + 7.9], [-16, quay.southWater + 2.7]]) {
       const planterRoot = new THREE.Group();
       planterRoot.position.set(bx, 1.0, bz);
 
@@ -7356,41 +5877,10 @@ export class World3DEnvironment {
       const crownGroup = new THREE.Group();
       crownGroup.position.y = 0.92;
 
-      const foliageOffsets = [
-        [0, 0.05, 0, 0.36],
-        [-0.28, -0.04, 0.18, 0.28],
-        [0.28, -0.02, -0.16, 0.29],
-        [-0.18, 0.02, -0.26, 0.27],
-        [0.22, -0.05, 0.25, 0.26]
-      ];
-      for (const [fx, fy, fz, fr] of foliageOffsets) {
-        const leafCluster = new THREE.Mesh(new THREE.SphereGeometry(fr, 10, 8), bushLeafMat);
-        leafCluster.scale.set(1.18, 0.82, 1.12);
-        leafCluster.position.set(fx, fy, fz);
-        leafCluster.castShadow = true;
-        crownGroup.add(leafCluster);
-      }
-
-      // Cascading magenta & coral bougainvillea flower bract clusters
-      const bloomOffsets = [
-        [0, 0.28, 0, 0.20, 0],
-        [-0.32, 0.12, 0.22, 0.17, 1],
-        [0.34, 0.14, -0.18, 0.18, 0],
-        [-0.22, 0.16, -0.28, 0.16, 1],
-        [0.24, 0.10, 0.28, 0.17, 0],
-        [0.12, 0.24, 0.16, 0.15, 1],
-        [-0.16, 0.22, -0.12, 0.15, 0]
-      ];
-      for (const [kx, ky, kz, kr, matIdx] of bloomOffsets) {
-        const bloom = new THREE.Mesh(
-          new THREE.SphereGeometry(kr, 9, 7),
-          matIdx === 0 ? bougainvilleaMat : bushCoralMat
-        );
-        bloom.scale.set(1.24, 0.78, 1.16);
-        bloom.position.set(kx, ky, kz);
-        bloom.castShadow = true;
-        crownGroup.add(bloom);
-      }
+      const spray = potFlowers.clone();
+      spray.scale.set(0.62, 0.88, 0.66);
+      spray.rotation.y = bx;
+      crownGroup.add(spray);
 
       this.floweringBushes.push(crownGroup);
       planterRoot.add(crownGroup);
@@ -7399,8 +5889,8 @@ export class World3DEnvironment {
 
     // 13.5 Victorian Cast-Iron Gas Streetlamps along the Quayside
     const lampPositions = [
-      [-14, -2.2], [-6, -2.2], [4, -2.2], [12, -2.2],
-      [-10, 7.2], [0, 7.2], [10, 7.2]
+      [-27, -2.2], [-13, -2.2], [10.1, -2.2], [21.5, -2.2],
+      [-23, quay.southWater + 1.2], [-8.3, quay.southWater + 1.2], [12.1, quay.southWater + 1.2]
     ];
     for (let lIdx = 0; lIdx < lampPositions.length; lIdx++) {
       const [lx, lz] = lampPositions[lIdx];
@@ -7469,173 +5959,34 @@ export class World3DEnvironment {
   /* -------------------------------------------------------------- */
   /* 14. Historical NPCs (Curator Lin & Old Boatman - 手办级雕塑)   */
   /* -------------------------------------------------------------- */
-  private createAnatomicalGarmentGeometry(
-    rHemX: number,
-    rWaistX: number,
-    rChestX: number,
-    height: number,
-    depthRatio = 0.68
-  ): THREE.BufferGeometry {
-    const radialSegs = 28;
-    const heightSegs = 16;
-    const positions: number[] = [];
-    const uvs: number[] = [];
-    const indices: number[] = [];
-    const halfH = height * 0.5;
-
-    for (let j = 0; j <= heightSegs; j++) {
-      const v = j / heightSegs;
-      const y = -halfH + v * height;
-
-      let rx: number;
-      let rz: number;
-      let zOffset = 0;
-
-      if (v < 0.38) {
-        const t = v / 0.38;
-        const s = t * t * (3 - 2 * t);
-        rx = rHemX + (rWaistX - rHemX) * s;
-        rz = rx * (depthRatio + 0.05 * (1 - s));
-      } else if (v < 0.78) {
-        const t = (v - 0.38) / 0.40;
-        const s = t * t * (3 - 2 * t);
-        rx = rWaistX + (rChestX - rWaistX) * s;
-        rz = rx * (depthRatio + 0.04 * Math.sin(t * Math.PI));
-        zOffset = 0.012 * Math.sin(t * Math.PI);
-      } else {
-        // Sloped trapezius & collar shoulder dome (zero flat cylinder top!)
-        const t = (v - 0.78) / 0.22;
-        const s = t * t * (3 - 2 * t);
-        const rNeck = rChestX * 0.38;
-        rx = rChestX * (1 - s) + rNeck * s;
-        rz = rx * (depthRatio * (1 - 0.12 * s) + 0.12 * s);
-        zOffset = 0.010 * (1 - s);
-      }
-
-      for (let i = 0; i <= radialSegs; i++) {
-        const u = i / radialSegs;
-        const theta = u * Math.PI * 2;
-        const cosT = Math.cos(theta);
-        const sinT = Math.sin(theta);
-
-        const pectoralContour =
-          v > 0.42 && v < 0.82 && sinT > 0
-            ? 1 + 0.06 * Math.sin(((v - 0.42) / 0.40) * Math.PI) * Math.pow(sinT, 2)
-            : 1.0;
-        const spineHollow =
-          v > 0.25 && v < 0.75 && sinT < -0.5
-            ? 1 - 0.04 * Math.sin(((v - 0.25) / 0.50) * Math.PI) * Math.pow((-sinT - 0.5) / 0.5, 2)
-            : 1.0;
-        const hemFold =
-          v < 0.35
-            ? 1 + 0.022 * (1 - v / 0.35) * Math.sin(theta * 8)
-            : 1.0;
-
-        const x = cosT * rx * hemFold;
-        const z = sinT * rz * pectoralContour * spineHollow * hemFold + zOffset;
-        positions.push(x, y, z);
-        uvs.push(u, v);
-      }
-    }
-
-    const stride = radialSegs + 1;
-    for (let j = 0; j < heightSegs; j++) {
-      for (let i = 0; i < radialSegs; i++) {
-        const a = j * stride + i;
-        const b = a + 1;
-        const c = (j + 1) * stride + i;
-        const d = c + 1;
-        indices.push(a, c, b);
-        indices.push(b, c, d);
-      }
-    }
-
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-    geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
-    geo.setIndex(indices);
-    geo.computeVertexNormals();
-    return geo;
-  }
-
-  private createSculptedHeadGeometry(radius: number): THREE.BufferGeometry {
-    const geo = new THREE.SphereGeometry(radius, 24, 20);
-    const pos = geo.attributes.position;
-    for (let i = 0; i < pos.count; i++) {
-      let x = pos.getX(i);
-      let y = pos.getY(i);
-      let z = pos.getZ(i);
-      const ny = y / radius;
-      const nz = z / radius;
-
-      if (ny < 0) {
-        const jawT = Math.min(1, -ny);
-        const widthTaper = 1 - 0.28 * Math.pow(jawT, 1.35);
-        x *= widthTaper;
-        if (nz > 0.25) {
-          z += radius * 0.07 * Math.pow(jawT, 1.2) * ((nz - 0.25) / 0.75);
-        }
-        if (nz < 0) {
-          z *= 1 - 0.14 * jawT;
-        }
-      } else {
-        x *= 0.96;
-        y *= 1.04;
-      }
-
-      if (ny > -0.25 && ny < 0.18 && nz > 0.3) {
-        const cheekFactor = 1 - Math.abs(ny + 0.03) / 0.22;
-        x *= 1 + 0.05 * Math.max(0, cheekFactor);
-      }
-      pos.setXYZ(i, x, y, z);
-    }
-    geo.computeVertexNormals();
-    return geo;
-  }
-
   private buildCuratorNPC() {
     this.curatorNPCGroup = new THREE.Group();
-    this.curatorNPCGroup.position.set(-16, 1.23, -7);
+    this.curatorNPCGroup.userData.garmentDetail = true;
+    this.curatorNPCGroup.position.copy(visits.curator);
+    this.curatorNPCGroup.scale.setScalar(0.91);
 
-    // Curator Lin: British-Malayan Archival Tailoring Materials
-    const trenchMat = new THREE.MeshStandardMaterial({ color: 0x524434, roughness: 0.72, side: THREE.DoubleSide });
-    const lapelMat = new THREE.MeshStandardMaterial({ color: 0x3d3024, roughness: 0.8 });
-    const kebayaSilkMat = new THREE.MeshStandardMaterial({ color: 0x7a1828, roughness: 0.50 });
-    const kebayaGoldTrimMat = new THREE.MeshStandardMaterial({ color: 0xdfb43a, roughness: 0.30, metalness: 0.80 });
-    const kebayaTealAccentMat = new THREE.MeshStandardMaterial({ color: 0x2b8a7c, roughness: 0.45 });
-    const scarfMat = new THREE.MeshStandardMaterial({ color: 0xb5382b, roughness: 0.62 });
+    const trenchMat = clothMaterial(0x605242, "twill");
+    const lapelMat = clothMaterial(0x524636, "twill");
+    const kebayaSilkMat = clothMaterial(0x873d43, "silk");
     const hairMat = new THREE.MeshStandardMaterial({ color: 0x181311, roughness: 0.9 });
     const skinMat = new THREE.MeshStandardMaterial({ color: 0xe6b894, roughness: 0.6 });
     const brassMat = new THREE.MeshStandardMaterial({ color: 0xd4af37, roughness: 0.25, metalness: 0.85 });
-    const glassesMat = new THREE.MeshStandardMaterial({ color: 0xcaa246, roughness: 0.2, metalness: 0.9 });
     const leatherMat = new THREE.MeshStandardMaterial({ color: 0x3d2014, roughness: 0.55 });
     const paperMat = new THREE.MeshStandardMaterial({
       color: 0xf7eed6,
       roughness: 0.78
     });
     const inkLineMat = new THREE.MeshStandardMaterial({ color: 0x3c2c20, roughness: 0.85 });
-    const lipMat = new THREE.MeshStandardMaterial({ color: 0xb85d4b, roughness: 0.52 });
 
-    // 14.1 Articulated Capsule Legs & Sculpted Oxford Dress Shoes
+    const stockings = clothMaterial(0x785d4c,"silk");
+    const calfProfile = garmentPanel([{y:.073,rx:.043,rz:.048},{y:.135,rx:.044,rz:.049},
+      {y:.229,rx:.052,rz:.058},{y:.325,rx:.067,rz:.069,z:-.008},{y:.395,rx:.071,rz:.067,z:-.01},
+      {y:.462,rx:.063,rz:.062},{y:.56,rx:.073,rz:.078}],[],26);
     for (const lx of [-0.145, 0.145]) {
-      const upperLeg = new THREE.Mesh(new THREE.CapsuleGeometry(0.088, 0.34, 8, 16), trenchMat);
-      upperLeg.position.set(lx, 0.66, 0);
-      upperLeg.castShadow = true;
-      this.curatorNPCGroup.add(upperLeg);
-
-      const kneeJoint = new THREE.Mesh(new THREE.SphereGeometry(0.082, 14, 12), trenchMat);
-      kneeJoint.position.set(lx, 0.44, 0.01);
-      this.curatorNPCGroup.add(kneeJoint);
-
-      const lowerLeg = new THREE.Mesh(new THREE.CapsuleGeometry(0.076, 0.32, 8, 16), trenchMat);
-      lowerLeg.position.set(lx, 0.24, 0);
+      const lowerLeg = new THREE.Mesh(calfProfile,stockings);
+      lowerLeg.position.set(lx,0,0);
       lowerLeg.castShadow = true;
       this.curatorNPCGroup.add(lowerLeg);
-
-      const cuff = new THREE.Mesh(new THREE.TorusGeometry(0.078, 0.018, 8, 18), trenchMat);
-      cuff.rotation.x = Math.PI / 2;
-      cuff.position.set(lx, 0.09, 0);
-      this.curatorNPCGroup.add(cuff);
 
       // Sculpted Leather Oxford Dress Shoe with rounded vamp & stacked heel
       const shoeGroup = new THREE.Group();
@@ -7655,264 +6006,13 @@ export class World3DEnvironment {
       this.curatorNPCGroup.add(shoeGroup);
     }
 
-    // 14.2 Tailored Two-Piece Archival Trench Blazer & Pleated Batik-Silk Midi Skirt (replaces wide bell cone!)
-    const coatGroup = new THREE.Group();
-    coatGroup.position.set(0, 1.06, 0);
-    this.curatorNPCGroup.add(coatGroup);
+    this.curatorNPCGroup.add(curatorWardrobe(trenchMat, lapelMat, kebayaSilkMat,
+      leatherMat, brassMat, paperMat, inkLineMat));
 
-    // Pleated Batik-Burgundy Midi Skirt beneath blazer hem
-    const midiSkirtGeo = new THREE.CylinderGeometry(0.22, 0.275, 0.46, 32);
-    const skirtPos = midiSkirtGeo.attributes.position;
-    for (let i = 0; i < skirtPos.count; i++) {
-      const vx = skirtPos.getX(i);
-      const vy = skirtPos.getY(i);
-      const vz = skirtPos.getZ(i);
-      const ang = Math.atan2(vz, vx);
-      const pleat = 1 + 0.032 * Math.cos(ang * 12) * Math.max(0, (0.23 - vy) / 0.46);
-      skirtPos.setXYZ(i, vx * pleat, vy, vz * 0.76 * pleat);
-    }
-    midiSkirtGeo.computeVertexNormals();
-    const midiSkirtMesh = new THREE.Mesh(midiSkirtGeo, kebayaSilkMat);
-    midiSkirtMesh.position.y = -0.34;
-    midiSkirtMesh.castShadow = true;
-    coatGroup.add(midiSkirtMesh);
-
-    const skirtGoldBorder = new THREE.Mesh(new THREE.TorusGeometry(0.276, 0.011, 8, 32), kebayaGoldTrimMat);
-    skirtGoldBorder.rotation.x = Math.PI / 2;
-    skirtGoldBorder.scale.set(1.0, 0.76, 1.0);
-    skirtGoldBorder.position.y = -0.56;
-    coatGroup.add(skirtGoldBorder);
-
-    // Tailored Peplum Archival Blazer Jacket
-    const coatTorsoGeo = this.createAnatomicalGarmentGeometry(0.295, 0.228, 0.268, 0.80, 0.70);
-    const coatTorsoMesh = new THREE.Mesh(coatTorsoGeo, trenchMat);
-    coatTorsoMesh.position.y = 0.16;
-    coatTorsoMesh.castShadow = true;
-    coatTorsoMesh.receiveShadow = true;
-    coatGroup.add(coatTorsoMesh);
-
-    // Blazer peplum hem trim
-    const skirtHem = new THREE.Mesh(new THREE.TorusGeometry(0.292, 0.013, 8, 28), lapelMat);
-    skirtHem.rotation.x = Math.PI / 2;
-    skirtHem.scale.set(1.0, 0.72, 1.0);
-    skirtHem.position.y = -0.23;
-    coatGroup.add(skirtHem);
-
-    // Right shoulder storm flap
-    const stormFlap = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.17, 0.018), lapelMat);
-    stormFlap.position.set(0.115, 0.36, 0.178);
-    stormFlap.rotation.set(-0.12, 0.14, 0.05);
-    coatGroup.add(stormFlap);
-
-    // Cinched Leather Waist Belt with Brass Buckle
-    const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.236, 0.240, 0.068, 24), leatherMat);
-    belt.scale.set(1.02, 1.0, 0.72);
-    belt.position.set(0, -0.02, 0);
-    coatGroup.add(belt);
-
-    const beltBuckle = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.078, 0.032), brassMat);
-    beltBuckle.position.set(0, -0.02, 0.176);
-    coatGroup.add(beltBuckle);
-
-    // Peranakan Kebaya Silk Collar & Gold Embroidery Trim peaking through lapels
-    for (const [kSide, kRot] of [[-1, 0.22], [1, -0.22]]) {
-      const kebayaPanel = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.30, 0.020), kebayaSilkMat);
-      kebayaPanel.position.set(kSide * 0.048, 0.33, 0.176);
-      kebayaPanel.rotation.set(-0.14, 0, kRot);
-      coatGroup.add(kebayaPanel);
-
-      const goldTrim = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.30, 0.024), kebayaGoldTrimMat);
-      goldTrim.position.set(kSide * 0.022, 0.33, 0.180);
-      goldTrim.rotation.set(-0.14, 0, kRot);
-      coatGroup.add(goldTrim);
-
-      const floralAccent = new THREE.Mesh(new THREE.SphereGeometry(0.013, 8, 8), kebayaTealAccentMat);
-      floralAccent.position.set(kSide * 0.038, 0.27, 0.185);
-      coatGroup.add(floralAccent);
-    }
-
-    // Traditional Peranakan Kerosang (3-tier gold filigree brooch set fastening the kebaya)
-    for (const [ky, kr] of [[0.26, 0.018], [0.19, 0.015], [0.12, 0.015]]) {
-      const kerosang = new THREE.Mesh(new THREE.SphereGeometry(kr, 10, 10), brassMat);
-      kerosang.scale.set(1.0, 1.0, 0.55);
-      kerosang.position.set(0, ky, 0.192);
-      coatGroup.add(kerosang);
-    }
-
-    // 3D Notched Trench Lapels & Shoulder Epaulettes
-    for (const [side, rotZ] of [
-      [1, -0.18],
-      [-1, 0.18]
-    ]) {
-      const lapel = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.31, 0.024), lapelMat);
-      lapel.position.set(side * 0.092, 0.31, 0.178);
-      lapel.rotation.set(-0.14, side * 0.14, rotZ);
-      coatGroup.add(lapel);
-
-      const epaulette = new THREE.Mesh(new THREE.CapsuleGeometry(0.022, 0.095, 6, 10), lapelMat);
-      epaulette.rotation.z = Math.PI / 2 + side * -0.20;
-      epaulette.scale.set(1.0, 1.0, 0.45);
-      epaulette.position.set(side * 0.195, 0.49, 0);
-      coatGroup.add(epaulette);
-
-      const epauletteButton = new THREE.Mesh(new THREE.SphereGeometry(0.015, 8, 8), brassMat);
-      epauletteButton.position.set(side * 0.145, 0.51, 0);
-      coatGroup.add(epauletteButton);
-    }
-
-    // Double-breasted brass button columns down front
-    for (const by of [0.35, 0.21, 0.08]) {
-      for (const bx of [-0.062, 0.062]) {
-        const button = new THREE.Mesh(new THREE.SphereGeometry(0.016, 8, 8), brassMat);
-        button.position.set(bx, by, 0.186);
-        coatGroup.add(button);
-      }
-    }
-
-    // Curator Museum ID Badge pinned to left lapel
-    const badge = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.095, 0.018), brassMat);
-    badge.position.set(0.125, 0.34, 0.192);
-    coatGroup.add(badge);
-
-    // 14.3 Refined Silk Cravat Collar & Soft Knotted Drape (replaces thick red neck tire!)
-    const scarfGroup = new THREE.Group();
-    scarfGroup.position.set(0, 1.60, 0);
-    this.curatorNPCGroup.add(scarfGroup);
-
-    const scarfCollar = new THREE.Mesh(new THREE.TorusGeometry(0.118, 0.024, 10, 24), scarfMat);
-    scarfCollar.rotation.x = Math.PI / 2;
-    scarfCollar.scale.set(1.0, 0.88, 1.0);
-    scarfGroup.add(scarfCollar);
-
-    const scarfKnot = new THREE.Mesh(new THREE.SphereGeometry(0.036, 12, 10), scarfMat);
-    scarfKnot.scale.set(1.1, 0.85, 0.75);
-    scarfKnot.position.set(0.025, -0.035, 0.125);
-    scarfGroup.add(scarfKnot);
-
-    const scarfTail = new THREE.Mesh(new THREE.CapsuleGeometry(0.026, 0.16, 8, 12), scarfMat);
-    scarfTail.scale.set(1.15, 1.0, 0.32);
-    scarfTail.position.set(0.032, -0.13, 0.145);
-    scarfTail.rotation.z = -0.14;
-    scarfGroup.add(scarfTail);
-
-    // 14.4 Sculpted Head, Facial Features, 1930s Marcel Hair Waves & Spectacles
-    const headGroup = new THREE.Group();
-    headGroup.position.set(0, 1.86, 0);
-    this.curatorNPCGroup.add(headGroup);
-
-    const neck = new THREE.Mesh(new THREE.CapsuleGeometry(0.078, 0.09, 8, 14), skinMat);
-    neck.position.y = -0.14;
-    headGroup.add(neck);
-
-    // High-segment vertex-sculpted head cranium & tapered jawline
-    const head = new THREE.Mesh(this.createSculptedHeadGeometry(0.205), skinMat);
-    head.scale.set(0.95, 1.03, 0.98);
-    head.castShadow = true;
-    headGroup.add(head);
-
-    // Smooth sculpted nose bridge & warm rose-terracotta lips
-    const nose = new THREE.Mesh(new THREE.CapsuleGeometry(0.016, 0.046, 6, 10), skinMat);
-    nose.position.set(0, 0.014, 0.202);
-    nose.rotation.x = -0.18;
-    headGroup.add(nose);
-
-    const upperLip = new THREE.Mesh(new THREE.CapsuleGeometry(0.008, 0.034, 6, 10), lipMat);
-    upperLip.rotation.z = Math.PI / 2;
-    upperLip.position.set(0, -0.052, 0.202);
-    headGroup.add(upperLip);
-
-    const lowerLip = new THREE.Mesh(new THREE.CapsuleGeometry(0.009, 0.028, 6, 10), lipMat);
-    lowerLip.rotation.z = Math.PI / 2;
-    lowerLip.position.set(0, -0.064, 0.198);
-    headGroup.add(lowerLip);
-
-    // Expressive eyes, sclera & catchlights behind spectacles
-    const eyeMat = new THREE.MeshBasicMaterial({ color: 0x1a120c });
-    const eyeWhiteMat = new THREE.MeshBasicMaterial({ color: 0xfbf8f2 });
-    for (const ex of [-0.066, 0.066]) {
-      const sclera = new THREE.Mesh(new THREE.SphereGeometry(0.024, 10, 10), eyeWhiteMat);
-      sclera.scale.set(1.15, 0.72, 0.50);
-      sclera.position.set(ex, 0.032, 0.186);
-      headGroup.add(sclera);
-
-      const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.017, 10, 10), eyeMat);
-      pupil.scale.set(0.95, 0.95, 0.55);
-      pupil.position.set(ex, 0.032, 0.194);
-      headGroup.add(pupil);
-
-      const catchlight = new THREE.Mesh(new THREE.SphereGeometry(0.005, 6, 6), eyeWhiteMat);
-      catchlight.position.set(ex + 0.005, 0.037, 0.202);
-      headGroup.add(catchlight);
-
-      const brow = new THREE.Mesh(new THREE.CapsuleGeometry(0.008, 0.044, 4, 8), hairMat);
-      brow.rotation.z = Math.PI / 2 + (ex < 0 ? 0.08 : -0.08);
-      brow.position.set(ex, 0.072, 0.190);
-      headGroup.add(brow);
-    }
-
-    // Delicate ears with gold stud earrings
-    for (const ex of [-0.186, 0.186]) {
-      const ear = new THREE.Mesh(new THREE.SphereGeometry(0.036, 10, 10), skinMat);
-      ear.scale.set(0.42, 1.12, 0.72);
-      ear.position.set(ex, 0.01, -0.01);
-      headGroup.add(ear);
-
-      const earring = new THREE.Mesh(new THREE.SphereGeometry(0.015, 8, 8), brassMat);
-      earring.position.set(ex, -0.024, -0.01);
-      headGroup.add(earring);
-    }
-
-    // Styled 1930s Hair Waves & High Bun (swept gracefully along temples without blocking eyebrows)
-    const hairCap = new THREE.Mesh(new THREE.SphereGeometry(0.214, 20, 16), hairMat);
-    hairCap.scale.set(0.96, 1.02, 1.0);
-    hairCap.position.set(0, 0.052, -0.035);
-    headGroup.add(hairCap);
-
-    for (const [wx, wy, wz, wRotZ] of [
-      [-0.142, 0.095, 0.065, 0.52],
-      [0.142, 0.095, 0.065, -0.52],
-      [-0.105, 0.128, 0.102, 0.32],
-      [0.105, 0.128, 0.102, -0.32]
-    ]) {
-      const wave = new THREE.Mesh(new THREE.TorusGeometry(0.064, 0.017, 8, 14, Math.PI * 0.65), hairMat);
-      wave.position.set(wx, wy, wz);
-      wave.rotation.set(0.25, 0, wRotZ);
-      headGroup.add(wave);
-    }
-
-    const hairBun = new THREE.Mesh(new THREE.SphereGeometry(0.128, 16, 14), hairMat);
-    hairBun.position.set(0, 0.07, -0.205);
-    headGroup.add(hairBun);
-
-    const hairBunBraid = new THREE.Mesh(new THREE.TorusGeometry(0.102, 0.028, 8, 18), hairMat);
-    hairBunBraid.position.set(0, 0.07, -0.205);
-    headGroup.add(hairBunBraid);
-
-    const hairpin = new THREE.Mesh(new THREE.CylinderGeometry(0.010, 0.010, 0.34, 8), brassMat);
-    hairpin.position.set(0, 0.09, -0.205);
-    hairpin.rotation.z = 0.7;
-    headGroup.add(hairpin);
-
-    const hairpinFinial = new THREE.Mesh(new THREE.SphereGeometry(0.028, 10, 10), kebayaTealAccentMat);
-    hairpinFinial.position.set(Math.cos(0.7) * 0.17, 0.09 + Math.sin(0.7) * 0.17, -0.205);
-    headGroup.add(hairpinFinial);
-
-    // Delicate Vintage Gold-Wire Round Spectacles (replaces thick goggle rings!)
-    const glassesBridge = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.036, 8), glassesMat);
-    glassesBridge.rotation.z = Math.PI / 2;
-    glassesBridge.position.set(0, 0.034, 0.204);
-    headGroup.add(glassesBridge);
-
-    for (const gx of [-0.064, 0.064]) {
-      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.044, 0.0052, 8, 24), glassesMat);
-      rim.position.set(gx, 0.032, 0.198);
-      headGroup.add(rim);
-
-      const templeArm = new THREE.Mesh(new THREE.CylinderGeometry(0.0038, 0.0038, 0.18, 6), glassesMat);
-      templeArm.rotation.x = Math.PI / 2;
-      templeArm.position.set(gx > 0 ? 0.108 : -0.108, 0.032, 0.105);
-      headGroup.add(templeArm);
-    }
+    const curatorHead = createHumanPortrait("curator");
+    curatorHead.position.set(0, 1.747, 0.012);
+    curatorHead.scale.multiplyScalar(1 / 0.91);
+    this.curatorNPCGroup.add(curatorHead);
 
     // 14.5 Tailored Articulated Capsule Arms, Flush Joints & Sculpted Hands
     const shoulderCapL = new THREE.Mesh(new THREE.SphereGeometry(0.068, 14, 12), trenchMat);
@@ -7921,7 +6021,7 @@ export class World3DEnvironment {
     shoulderCapL.castShadow = true;
     this.curatorNPCGroup.add(shoulderCapL);
 
-    const upperArmL = new THREE.Mesh(new THREE.CapsuleGeometry(0.058, 0.24, 8, 14), trenchMat);
+    const upperArmL = new THREE.Mesh(cuffedSleeve(.285, .067, .055, -4.8, -1).translate(0,.145,0), shadedCloth(trenchMat));
     upperArmL.position.set(-0.25, 1.35, 0.02);
     upperArmL.rotation.set(-0.18, 0, -0.08);
     upperArmL.castShadow = true;
@@ -7931,43 +6031,32 @@ export class World3DEnvironment {
     elbowL.position.set(-0.26, 1.20, 0.06);
     this.curatorNPCGroup.add(elbowL);
 
-    const forearmL = new THREE.Mesh(new THREE.CapsuleGeometry(0.052, 0.22, 8, 14), trenchMat);
-    forearmL.position.set(-0.22, 1.10, 0.15);
-    forearmL.rotation.set(-0.78, 0.32, 0.24);
+    // Her elbow is out from the coat. The hand meets the left edge of the
+    // folio, with the thumb on the cover and the fingers supporting its back.
+    const wristL = new THREE.Vector3(-0.238, 1.086, 0.244);
+    elbowL.position.set(-0.285, 1.216, 0.038);
+    const upperLStart = shoulderCapL.position;
+    const down = new THREE.Vector3(0, -1, 0);
+    upperArmL.position.lerpVectors(upperLStart, elbowL.position, 0.5);
+    upperArmL.quaternion.setFromUnitVectors(down, elbowL.position.clone().sub(upperLStart).normalize());
+    const forearmL = new THREE.Mesh(cuffedSleeve(elbowL.position.distanceTo(wristL), .056, .043, -4.8), shadedCloth(trenchMat));
+    forearmL.position.copy(elbowL.position);
+    forearmL.quaternion.setFromUnitVectors(down, wristL.clone().sub(elbowL.position).normalize());
     forearmL.castShadow = true;
     this.curatorNPCGroup.add(forearmL);
 
-    const cuffTabL = new THREE.Mesh(new THREE.TorusGeometry(0.055, 0.012, 8, 16), lapelMat);
-    cuffTabL.position.set(-0.19, 1.03, 0.22);
-    cuffTabL.rotation.set(0.82, 0.32, 0.24);
-    this.curatorNPCGroup.add(cuffTabL);
-
-    // Sculpted Left Hand cradling angled archival leather folio
-    const handLGroup = new THREE.Group();
-    handLGroup.position.set(-0.17, 1.00, 0.24);
-    handLGroup.rotation.set(-0.55, 0.20, -0.15);
-
-    const palmL = new THREE.Mesh(new THREE.SphereGeometry(0.040, 12, 10), skinMat);
-    palmL.scale.set(0.85, 0.55, 1.12);
-    handLGroup.add(palmL);
-
-    const thumbL = new THREE.Mesh(new THREE.CapsuleGeometry(0.011, 0.032, 4, 8), skinMat);
-    thumbL.position.set(0.032, 0.015, -0.01);
-    thumbL.rotation.set(0.2, -0.3, -0.6);
-    handLGroup.add(thumbL);
-
-    for (let f = 0; f < 4; f++) {
-      const finger = new THREE.Mesh(new THREE.CapsuleGeometry(0.009, 0.038, 4, 8), skinMat);
-      finger.position.set(0.020 - f * 0.013, -0.014, 0.032);
-      finger.rotation.set(0.4, 0, 0);
-      handLGroup.add(finger);
-    }
-    this.curatorNPCGroup.add(handLGroup);
-
-    // Angled Leather Archival Folio with Gilt Spine & Inscribed Rubbing Sheet (natural reading tilt!)
     const clipboardGroup = new THREE.Group();
-    clipboardGroup.position.set(-0.15, 1.08, 0.26);
-    clipboardGroup.rotation.set(-0.88, 0.28, -0.18);
+    clipboardGroup.name = "Archival folio";
+    clipboardGroup.rotation.set(-0.98, 0.10, -0.16);
+    const folioHand = createHumanHand(skinMat, -1, "pinch", 0.015);
+    folioHand.name = "Folio pinch";
+    folioHand.position.copy(wristL);
+    folioHand.quaternion.copy(clipboardGroup.quaternion);
+    folioHand.rotateZ(0.88);
+    const pinch = folioHand.localToWorld(folioHand.userData.gripCenter.clone());
+    const coverContact = new THREE.Vector3(-0.130, -0.077, 0.001).applyQuaternion(clipboardGroup.quaternion);
+    clipboardGroup.position.copy(pinch).sub(coverContact);
+    this.curatorNPCGroup.add(folioHand);
 
     const clipboard = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.36, 0.026), leatherMat);
     clipboard.castShadow = true;
@@ -8004,7 +6093,7 @@ export class World3DEnvironment {
     shoulderCapR.castShadow = true;
     this.curatorNPCGroup.add(shoulderCapR);
 
-    const upperArmR = new THREE.Mesh(new THREE.CapsuleGeometry(0.058, 0.25, 8, 14), trenchMat);
+    const upperArmR = new THREE.Mesh(cuffedSleeve(.285, .067, .055, 4.4, 1).translate(0,.145,0), shadedCloth(trenchMat));
     upperArmR.position.set(0.27, 1.35, 0.01);
     upperArmR.rotation.set(0.06, 0, 0.12);
     upperArmR.castShadow = true;
@@ -8014,43 +6103,23 @@ export class World3DEnvironment {
     elbowR.position.set(0.30, 1.20, 0.02);
     this.curatorNPCGroup.add(elbowR);
 
-    const forearmR = new THREE.Mesh(new THREE.CapsuleGeometry(0.052, 0.22, 8, 14), trenchMat);
+    const forearmR = new THREE.Mesh(cuffedSleeve(.27, .056, .045, 4.4).translate(0,.14,0), shadedCloth(trenchMat));
     forearmR.position.set(0.33, 1.07, 0.035);
     forearmR.rotation.set(0.10, 0, 0.12);
     forearmR.castShadow = true;
     this.curatorNPCGroup.add(forearmR);
 
-    const cuffTabR = new THREE.Mesh(new THREE.TorusGeometry(0.055, 0.012, 8, 16), lapelMat);
-    cuffTabR.position.set(0.355, 0.98, 0.045);
-    cuffTabR.rotation.set(Math.PI / 2 + 0.10, 0, 0.14);
-    this.curatorNPCGroup.add(cuffTabR);
+    const caseHand = createHumanHand(skinMat, 1, "hook", 0.014);
+    caseHand.name = "Case carrying hand";
+    caseHand.position.copy(new THREE.Vector3(0, -0.122, 0).applyQuaternion(forearmR.quaternion)).add(forearmR.position);
+    caseHand.rotation.y = -Math.PI / 2 + 0.15;
+    this.curatorNPCGroup.add(caseHand);
 
-    // Sculpted Right Hand gripping briefcase handle
-    const handRGroup = new THREE.Group();
-    handRGroup.position.set(0.37, 0.94, 0.05);
-    handRGroup.rotation.y = 0.15;
-
-    const palmR = new THREE.Mesh(new THREE.SphereGeometry(0.040, 12, 10), skinMat);
-    palmR.scale.set(0.85, 0.55, 1.12);
-    handRGroup.add(palmR);
-
-    const thumbR = new THREE.Mesh(new THREE.CapsuleGeometry(0.011, 0.032, 4, 8), skinMat);
-    thumbR.position.set(-0.032, 0.014, -0.01);
-    thumbR.rotation.set(0.2, 0.3, 0.6);
-    handRGroup.add(thumbR);
-
-    for (let f = 0; f < 4; f++) {
-      const finger = new THREE.Mesh(new THREE.CapsuleGeometry(0.009, 0.038, 4, 8), skinMat);
-      finger.position.set(-0.020 + f * 0.013, -0.016, 0.032);
-      finger.rotation.set(1.2, 0, 0);
-      handRGroup.add(finger);
-    }
-    this.curatorNPCGroup.add(handRGroup);
-
-    // Archival Leather Briefcase
     const briefcaseGroup = new THREE.Group();
-    briefcaseGroup.position.set(0.38, 0.80, 0.05);
+    briefcaseGroup.name = "Leather document case";
     briefcaseGroup.rotation.y = 0.15;
+    briefcaseGroup.position.copy(caseHand.localToWorld(caseHand.userData.gripCenter.clone()));
+    briefcaseGroup.position.y -= 0.294;
 
     const briefcaseBody = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.38, 0.48), leatherMat);
     briefcaseBody.castShadow = true;
@@ -8071,10 +6140,21 @@ export class World3DEnvironment {
     lock.position.set(0, 0.05, 0);
     briefcaseGroup.add(lock);
 
-    const handle = new THREE.Mesh(new THREE.TorusGeometry(0.08, 0.02, 8, 16, Math.PI), leatherMat);
-    handle.position.set(0, 0.21, 0);
-    handle.rotation.y = Math.PI / 2;
+    // A level grip bridges the curved leather returns. All four fingers have
+    // space underneath it while the two stitched ends take the load.
+    const handlePath = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, .193, -.106), new THREE.Vector3(0, .261, -.096),
+      new THREE.Vector3(0, .291, -.065), new THREE.Vector3(0, .294, -.043),
+      new THREE.Vector3(0, .294, .043), new THREE.Vector3(0, .291, .065),
+      new THREE.Vector3(0, .261, .096), new THREE.Vector3(0, .193, .106)
+    ]);
+    const handle = new THREE.Mesh(new THREE.TubeGeometry(handlePath, 30, .014, 12, false), leatherMat);
     briefcaseGroup.add(handle);
+    for (const z of [-.106, .106]) {
+      const foot = new THREE.Mesh(new THREE.BoxGeometry(.033, .012, .043), brassMat);
+      foot.position.set(0, .195, z);
+      briefcaseGroup.add(foot);
+    }
 
     this.curatorNPCGroup.add(briefcaseGroup);
 
@@ -8090,23 +6170,31 @@ export class World3DEnvironment {
     star.name = "beacon";
     this.curatorNPCGroup.add(star);
 
+    batchArchitecture(this.curatorNPCGroup, [star]);
     this.root.add(this.curatorNPCGroup);
   }
 
   private buildBoatmanNPC() {
     this.boatmanNPCGroup = new THREE.Group();
-    this.boatmanNPCGroup.position.set(0, 0.75, -2.4);
+    this.boatmanNPCGroup.userData.garmentDetail = true;
+    this.boatmanNPCGroup.position.copy(visits.boatman);
+    this.boatmanNPCGroup.scale.setScalar(0.91);
 
     // Weathered maritime Nanyang materials
     const skinMat = new THREE.MeshStandardMaterial({ color: 0xbf8258, roughness: 0.75 });
-    const tunicMat = new THREE.MeshStandardMaterial({ color: 0xe0dcd4, roughness: 0.88, side: THREE.DoubleSide });
-    const trousersMat = new THREE.MeshStandardMaterial({ color: 0x2b3744, roughness: 0.85 });
-    const sashMat = new THREE.MeshStandardMaterial({ color: 0x7c2d24, roughness: 0.78 });
+    const tunicMat = clothMaterial(0xe5ddc7, "linen");
+    const trousersMat = clothMaterial(0x394950, "twill");
+    const sashMat = clothMaterial(0x8b4c3d, "cotton");
     const oarMat = new THREE.MeshStandardMaterial({ color: 0x543822, roughness: 0.7 });
     const ropeMat = new THREE.MeshStandardMaterial({ color: 0x968058, roughness: 0.92 });
     const brassMat = new THREE.MeshStandardMaterial({ color: 0xb58b3c, roughness: 0.35, metalness: 0.8 });
-    const mustacheMat = new THREE.MeshStandardMaterial({ color: 0xa29b92, roughness: 0.9 });
     const ribMat = new THREE.MeshStandardMaterial({ color: 0x6e4e2e, roughness: 0.75 });
+
+    // The pier stays anchored when the boatman shifts his weight.
+    const pier = new THREE.Group();
+    pier.position.copy(this.boatmanNPCGroup.position);
+    pier.scale.copy(this.boatmanNPCGroup.scale);
+    this.root.add(pier);
 
     // 14.6 Wooden Pier Decking (Walkable for player)
     const pierPlanks = new THREE.Mesh(
@@ -8118,7 +6206,7 @@ export class World3DEnvironment {
     );
     pierPlanks.position.set(0, -0.1, 0);
     pierPlanks.receiveShadow = true;
-    this.boatmanNPCGroup.add(pierPlanks);
+    pier.add(pierPlanks);
     this.walkableMeshes.push(pierPlanks);
 
     // Heavy pier support stilts / piles in river
@@ -8126,12 +6214,12 @@ export class World3DEnvironment {
       for (const pz of [-1.8, 1.8]) {
         const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 2.2, 12), oarMat);
         post.position.set(px, -1.0, pz);
-        this.boatmanNPCGroup.add(post);
+        pier.add(post);
 
         const tideRing = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.04, 8, 16), ropeMat);
         tideRing.rotation.x = Math.PI / 2;
         tideRing.position.set(px, -0.5, pz);
-        this.boatmanNPCGroup.add(tideRing);
+        pier.add(tideRing);
       }
     }
 
@@ -8139,36 +6227,22 @@ export class World3DEnvironment {
     const bollard = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 0.65, 12), oarMat);
     bollard.position.set(1.4, 0.32, -1.5);
     bollard.castShadow = true;
-    this.boatmanNPCGroup.add(bollard);
+    pier.add(bollard);
 
     const bollardCap = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.12, 0.1, 12), oarMat);
     bollardCap.position.set(1.4, 0.66, -1.5);
-    this.boatmanNPCGroup.add(bollardCap);
+    pier.add(bollardCap);
 
     for (let r = 0; r < 3; r++) {
       const ropeLoop = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.035, 8, 20), ropeMat);
       ropeLoop.rotation.x = Math.PI / 2;
       ropeLoop.position.set(1.4, 0.2 + r * 0.07, -1.5);
-      this.boatmanNPCGroup.add(ropeLoop);
+      pier.add(ropeLoop);
     }
 
     // 14.7 Boatman Articulated Capsule Legs, Rolled-up Indigo Trousers & Sculpted Bare Feet
     for (const lx of [-0.155, 0.155]) {
-      // Trousers rolled up to mid-calf (CapsuleGeometry)
-      const legUpper = new THREE.Mesh(new THREE.CapsuleGeometry(0.105, 0.38, 8, 16), trousersMat);
-      legUpper.position.set(lx, 0.62, 0);
-      legUpper.castShadow = true;
-      this.boatmanNPCGroup.add(legUpper);
-
-      const kneeSph = new THREE.Mesh(new THREE.SphereGeometry(0.095, 12, 10), trousersMat);
-      kneeSph.position.set(lx, 0.42, 0.01);
-      this.boatmanNPCGroup.add(kneeSph);
-
-      // Rolled trouser cuff
-      const legCuff = new THREE.Mesh(new THREE.TorusGeometry(0.102, 0.032, 8, 18), trousersMat);
-      legCuff.rotation.x = Math.PI / 2;
-      legCuff.position.set(lx, 0.35, 0);
-      this.boatmanNPCGroup.add(legCuff);
+      this.boatmanNPCGroup.add(boatmanTrouserLeg(Math.sign(lx),trousersMat));
 
       // Bare muscular calf (CapsuleGeometry)
       const calf = new THREE.Mesh(new THREE.CapsuleGeometry(0.068, 0.20, 8, 14), skinMat);
@@ -8200,82 +6274,7 @@ export class World3DEnvironment {
     torsoGroup.position.set(0, 1.25, 0);
     this.boatmanNPCGroup.add(torsoGroup);
 
-    // Anatomically contoured Samfoo tunic body (tailored hem — zero bell-cone flare!)
-    const tunicGeo = this.createAnatomicalGarmentGeometry(0.295, 0.262, 0.305, 0.90, 0.68);
-    const tunicBody = new THREE.Mesh(tunicGeo, tunicMat);
-    tunicBody.castShadow = true;
-    tunicBody.receiveShadow = true;
-    torsoGroup.add(tunicBody);
-
-    // Folded Mandarin Collar (elliptical to match neck/trapezius dome)
-    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.145, 0.032, 10, 22), tunicMat);
-    collar.rotation.x = Math.PI / 2;
-    collar.scale.set(1.0, 0.85, 1.0);
-    collar.position.set(0, 0.44, 0.01);
-    torsoGroup.add(collar);
-
-    // Overlapping front placket edge (大襟边缘 conforming to contoured chest)
-    const placketCurve = new THREE.Mesh(new THREE.CapsuleGeometry(0.010, 0.16, 4, 8), sashMat);
-    placketCurve.position.set(0.05, 0.34, 0.215);
-    placketCurve.rotation.z = -0.45;
-    torsoGroup.add(placketCurve);
-
-    const placketStem = new THREE.Mesh(new THREE.CapsuleGeometry(0.010, 0.36, 4, 8), sashMat);
-    placketStem.position.set(0.09, 0.10, 0.228);
-    torsoGroup.add(placketStem);
-
-    // 3 Knotted Cloth Frog Buttons (盘扣: 纽头、扣袢与侧翼)
-    for (const [by, bx, bz] of [
-      [0.30, 0.055, 0.222],
-      [0.15, 0.09, 0.232],
-      [0.0, 0.09, 0.225]
-    ]) {
-      const frogLoop = new THREE.Mesh(new THREE.TorusGeometry(0.028, 0.007, 6, 12, Math.PI), sashMat);
-      frogLoop.position.set(bx - 0.032, by, bz);
-      frogLoop.rotation.z = Math.PI / 2;
-      torsoGroup.add(frogLoop);
-
-      const frogCenter = new THREE.Mesh(new THREE.SphereGeometry(0.018, 8, 8), sashMat);
-      frogCenter.position.set(bx, by, bz + 0.005);
-      torsoGroup.add(frogCenter);
-
-      for (const wSide of [-1, 1]) {
-        const wing = new THREE.Mesh(new THREE.CapsuleGeometry(0.007, 0.042, 4, 8), sashMat);
-        wing.rotation.z = Math.PI / 2;
-        wing.position.set(bx + wSide * 0.036, by, bz);
-        torsoGroup.add(wing);
-      }
-    }
-
-    // Broad Cinnabar Cloth Waist Sash (elliptically contoured to waist, not a circular drum)
-    const sash = new THREE.Mesh(new THREE.CylinderGeometry(0.305, 0.320, 0.20, 24), sashMat);
-    sash.scale.set(1.02, 1.0, 0.68);
-    sash.position.set(0, -0.26, 0);
-    sash.castShadow = true;
-    torsoGroup.add(sash);
-
-    const sashRidge = new THREE.Mesh(new THREE.TorusGeometry(0.312, 0.018, 8, 24), sashMat);
-    sashRidge.rotation.x = Math.PI / 2;
-    sashRidge.scale.set(1.02, 0.68, 1.0);
-    sashRidge.position.set(0, -0.25, 0);
-    torsoGroup.add(sashRidge);
-
-    // Sash Knot & Double Hanging Tails
-    const sashKnot = new THREE.Mesh(new THREE.SphereGeometry(0.068, 12, 10), sashMat);
-    sashKnot.position.set(-0.14, -0.26, 0.22);
-    torsoGroup.add(sashKnot);
-
-    const sashEnd1 = new THREE.Mesh(new THREE.CapsuleGeometry(0.042, 0.28, 6, 10), sashMat);
-    sashEnd1.scale.set(1.1, 1.0, 0.35);
-    sashEnd1.position.set(-0.15, -0.44, 0.23);
-    sashEnd1.rotation.z = -0.15;
-    torsoGroup.add(sashEnd1);
-
-    const sashEnd2 = new THREE.Mesh(new THREE.CapsuleGeometry(0.034, 0.20, 6, 10), sashMat);
-    sashEnd2.scale.set(1.1, 1.0, 0.35);
-    sashEnd2.position.set(-0.10, -0.40, 0.22);
-    sashEnd2.rotation.z = -0.06;
-    torsoGroup.add(sashEnd2);
+    dressBoatman(torsoGroup, tunicMat, sashMat);
 
     // Braided Coin Pouch / Money Bag & Hanging Bronze Cash Coin
     const pouchGroup = new THREE.Group();
@@ -8294,176 +6293,63 @@ export class World3DEnvironment {
     pouchGroup.add(coin);
     torsoGroup.add(pouchGroup);
 
-    // 14.8.1 Articulated Capsule Arms, Seamless Deltoid Shoulders & Sculpted Hands
-    // Right Arm: Reaching out and grasping the sculling oar handle (yuloh)
-    const armRGroup = new THREE.Group();
-    armRGroup.position.set(0.22, 0.25, 0.01);
-    torsoGroup.add(armRGroup);
+    // The shaft passes across the curled fingers. Keeping the grip in oar
+    // coordinates makes the four fingertips and opposing thumb follow its tilt.
+    const oarGroup = new THREE.Group();
+    oarGroup.name = "Sculling oar";
+    oarGroup.position.set(.46, 1.21, .268);
+    oarGroup.rotation.z = -.18;
+    const shaftRadius = .025;
+    const gripHand = createHumanHand(skinMat, 1, "wrap", shaftRadius);
+    gripHand.name = "Sculling grip";
+    const shaftAxis = new THREE.Vector3(0, 1, 0).applyQuaternion(oarGroup.quaternion);
+    const wristAxis = new THREE.Vector3(0, 0, -1);
+    const palmAxis = new THREE.Vector3().crossVectors(shaftAxis, wristAxis);
+    gripHand.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(shaftAxis, wristAxis, palmAxis));
+    const contact = new THREE.Vector3(0, .045, 0).applyQuaternion(oarGroup.quaternion).add(oarGroup.position);
+    gripHand.position.copy(contact).sub(gripHand.userData.gripCenter.clone().applyQuaternion(gripHand.quaternion));
 
-    const shoulderCapR = new THREE.Mesh(new THREE.SphereGeometry(0.068, 14, 12), tunicMat);
-    shoulderCapR.scale.set(0.88, 0.72, 0.88);
-    shoulderCapR.castShadow = true;
-    armRGroup.add(shoulderCapR);
+    const idleHand = createHumanHand(skinMat, -1, "relaxed");
+    idleHand.name = "Boatman resting hand";
+    idleHand.position.set(-.343, .977, .132);
+    idleHand.rotation.set(-.26, 1.22, -.06);
+    this.boatmanNPCGroup.add(idleHand, gripHand);
 
-    const upperArmR = new THREE.Mesh(new THREE.CapsuleGeometry(0.064, 0.24, 8, 14), tunicMat);
-    upperArmR.position.set(0.045, -0.12, 0.02);
-    upperArmR.rotation.set(0.18, 0, 0.26);
-    upperArmR.castShadow = true;
-    armRGroup.add(upperArmR);
+    for (const side of [-1, 1]) {
+      const shoulder = new THREE.Vector3(side * .222, 1.50, .010);
+      const elbow = side > 0 ? new THREE.Vector3(.342, 1.245, .005) : new THREE.Vector3(-.300, 1.225, .041);
+      const wrist = side > 0 ? gripHand.position : idleHand.position;
+      const upper = new THREE.Mesh(cuffedSleeve(shoulder.distanceTo(elbow) - .012, .075, .059, side * 4.7, side), shadedCloth(tunicMat));
+      upper.position.copy(shoulder);
+      upper.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), elbow.clone().sub(shoulder).normalize());
+      upper.castShadow = true;
 
-    const cuffR = new THREE.Mesh(new THREE.TorusGeometry(0.066, 0.015, 8, 16), tunicMat);
-    cuffR.position.set(0.09, -0.24, 0.045);
-    cuffR.rotation.set(Math.PI / 2 + 0.18, 0, 0.26);
-    armRGroup.add(cuffR);
-
-    const elbowSphR = new THREE.Mesh(new THREE.SphereGeometry(0.056, 12, 10), skinMat);
-    elbowSphR.position.set(0.10, -0.27, 0.05);
-    armRGroup.add(elbowSphR);
-
-    const forearmR = new THREE.Mesh(new THREE.CapsuleGeometry(0.054, 0.24, 8, 14), skinMat);
-    forearmR.position.set(0.16, -0.41, 0.08);
-    forearmR.rotation.set(0.15, 0, 0.22);
-    forearmR.castShadow = true;
-    armRGroup.add(forearmR);
-
-    // Sculpted Right Hand (Firmly wrapping around oar handle grip)
-    const handRGroup = new THREE.Group();
-    handRGroup.position.set(0.22, -0.55, 0.10);
-    handRGroup.rotation.set(0.1, 0.15, -0.25);
-    armRGroup.add(handRGroup);
-
-    const palmR = new THREE.Mesh(new THREE.SphereGeometry(0.046, 12, 10), skinMat);
-    palmR.scale.set(0.88, 0.58, 1.12);
-    handRGroup.add(palmR);
-
-    const thumbR = new THREE.Mesh(new THREE.CapsuleGeometry(0.013, 0.040, 4, 8), skinMat);
-    thumbR.position.set(-0.040, 0.01, -0.01);
-    thumbR.rotation.set(0.3, 0.2, 0.8);
-    handRGroup.add(thumbR);
-
-    for (let f = 0; f < 4; f++) {
-      const finger = new THREE.Mesh(new THREE.CapsuleGeometry(0.010, 0.044, 4, 8), skinMat);
-      finger.position.set(-0.026 + f * 0.018, -0.02, 0.036);
-      finger.rotation.set(1.1, 0, 0);
-      handRGroup.add(finger);
+      // Elliptical cross-sections blend into the wrist and widen just below
+      // the elbow. The wrist interlocks with the bare hand at its narrowest point.
+      const length = elbow.distanceTo(wrist);
+      const profile = [[-.032, .010], [-.014, .041], [0, .048], [.050, .052],
+        [length * .46, .048], [length * .68, .038], [length * .88, .030], [length + .006, .027]];
+      const forearmGeometry = new THREE.LatheGeometry(profile.reverse().map(([along, radius]) =>
+        new THREE.Vector2(radius, -along)), 28);
+      forearmGeometry.scale(1, 1, .79);
+      const lower = new THREE.Mesh(forearmGeometry, skinMat);
+      lower.position.copy(elbow);
+      lower.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), wrist.clone().sub(elbow).normalize());
+      lower.castShadow = true;
+      this.boatmanNPCGroup.add(upper, lower);
     }
 
-    // Left Arm: Natural counter-balance posture resting near hip/sash
-    const armLGroup = new THREE.Group();
-    armLGroup.position.set(-0.22, 0.25, 0.01);
-    torsoGroup.add(armLGroup);
-
-    const shoulderCapL = new THREE.Mesh(new THREE.SphereGeometry(0.068, 14, 12), tunicMat);
-    shoulderCapL.scale.set(0.88, 0.72, 0.88);
-    shoulderCapL.castShadow = true;
-    armLGroup.add(shoulderCapL);
-
-    const upperArmL = new THREE.Mesh(new THREE.CapsuleGeometry(0.064, 0.24, 8, 14), tunicMat);
-    upperArmL.position.set(-0.045, -0.12, 0.02);
-    upperArmL.rotation.set(-0.10, 0, -0.24);
-    upperArmL.castShadow = true;
-    armLGroup.add(upperArmL);
-
-    const cuffL = new THREE.Mesh(new THREE.TorusGeometry(0.066, 0.015, 8, 16), tunicMat);
-    cuffL.position.set(-0.09, -0.24, 0.04);
-    cuffL.rotation.set(Math.PI / 2 - 0.10, 0, -0.24);
-    armLGroup.add(cuffL);
-
-    const elbowSphL = new THREE.Mesh(new THREE.SphereGeometry(0.056, 12, 10), skinMat);
-    elbowSphL.position.set(-0.10, -0.27, 0.045);
-    armLGroup.add(elbowSphL);
-
-    const forearmL = new THREE.Mesh(new THREE.CapsuleGeometry(0.054, 0.23, 8, 14), skinMat);
-    forearmL.position.set(-0.13, -0.41, 0.085);
-    forearmL.rotation.set(0.28, -0.14, -0.12);
-    forearmL.castShadow = true;
-    armLGroup.add(forearmL);
-
-    // Sculpted Left Hand
-    const handLGroup = new THREE.Group();
-    handLGroup.position.set(-0.15, -0.55, 0.14);
-    handLGroup.rotation.set(0.4, -0.2, 0.2);
-    armLGroup.add(handLGroup);
-
-    const palmL = new THREE.Mesh(new THREE.SphereGeometry(0.046, 12, 10), skinMat);
-    palmL.scale.set(0.88, 0.58, 1.12);
-    handLGroup.add(palmL);
-
-    const thumbL = new THREE.Mesh(new THREE.CapsuleGeometry(0.013, 0.040, 4, 8), skinMat);
-    thumbL.position.set(0.04, 0.01, -0.01);
-    thumbL.rotation.set(0.2, -0.2, -0.7);
-    handLGroup.add(thumbL);
-
-    for (let f = 0; f < 4; f++) {
-      const finger = new THREE.Mesh(new THREE.CapsuleGeometry(0.011, 0.044, 4, 8), skinMat);
-      finger.position.set(0.024 - f * 0.017, -0.015, 0.035);
-      finger.rotation.set(0.5, 0, 0);
-      handLGroup.add(finger);
-    }
-
-    // 14.9 Sculpted Weathered Maritime Head, Facial Contours, Mustache & Beard
-    const headGroup = new THREE.Group();
-    headGroup.position.set(0, 1.88, 0);
-    this.boatmanNPCGroup.add(headGroup);
-
-    const neck = new THREE.Mesh(new THREE.CapsuleGeometry(0.084, 0.09, 8, 14), skinMat);
-    neck.position.y = -0.14;
-    headGroup.add(neck);
-
-    const head = new THREE.Mesh(this.createSculptedHeadGeometry(0.23), skinMat);
-    head.castShadow = true;
-    headGroup.add(head);
-
-    // Sculpted rounded supraorbital brow arches & eyes (zero BoxGeometry blocks!)
-    const boatmanEyeMat = new THREE.MeshBasicMaterial({ color: 0x1a120a });
-    for (const ex of [-0.072, 0.072]) {
-      const browArch = new THREE.Mesh(new THREE.CapsuleGeometry(0.014, 0.055, 6, 10), mustacheMat);
-      browArch.rotation.z = Math.PI / 2 + (ex > 0 ? -0.12 : 0.12);
-      browArch.position.set(ex, 0.078, 0.205);
-      headGroup.add(browArch);
-
-      const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.018, 10, 10), boatmanEyeMat);
-      pupil.scale.set(1.0, 1.0, 0.55);
-      pupil.position.set(ex, 0.035, 0.212);
-      headGroup.add(pupil);
-    }
-
-    // Strong sculpted nose bridge & rounded nostrils
-    const nose = new THREE.Mesh(new THREE.CapsuleGeometry(0.020, 0.054, 6, 10), skinMat);
-    nose.position.set(0, 0.012, 0.228);
-    nose.rotation.x = -0.16;
-    headGroup.add(nose);
-
-    const nostrils = new THREE.Mesh(new THREE.SphereGeometry(0.028, 10, 8), skinMat);
-    nostrils.scale.set(1.35, 0.65, 0.85);
-    nostrils.position.set(0, -0.024, 0.228);
-    headGroup.add(nostrils);
-
-    // Ears & earlobes
-    for (const ex of [-0.215, 0.215]) {
-      const ear = new THREE.Mesh(new THREE.SphereGeometry(0.042, 10, 10), skinMat);
-      ear.scale.set(0.42, 1.15, 0.72);
-      ear.position.set(ex, 0.01, -0.015);
-      headGroup.add(ear);
-    }
-
-    // Sculpted Natural Silver-Grey Drooping Mustache & Tapered Goatee Beard
-    for (const mx of [-0.044, 0.044]) {
-      const stache = new THREE.Mesh(new THREE.CapsuleGeometry(0.015, 0.052, 6, 10), mustacheMat);
-      stache.rotation.set(0.10, 0, mx > 0 ? 0.52 : -0.52);
-      stache.position.set(mx, -0.056, 0.214);
-      headGroup.add(stache);
-    }
-
-    const beard = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.24, 16), mustacheMat);
-    beard.scale.set(0.95, 1.0, 0.72);
-    beard.rotation.x = Math.PI - 0.22;
-    beard.position.set(0, -0.18, 0.145);
-    headGroup.add(beard);
+    const boatmanHead = createHumanPortrait("boatman");
+    boatmanHead.position.set(0, 1.865, 0.014);
+    boatmanHead.rotation.set(0.045, -0.055, 0);
+    boatmanHead.scale.multiplyScalar(1 / 0.91);
+    this.boatmanNPCGroup.add(boatmanHead);
 
     // 14.10 Woven Bamboo Conical Sun Hat (斗笠) with Inner Ribs & Head-Ring
     const hatGroup = new THREE.Group();
-    hatGroup.position.set(0, 2.06, 0);
+    hatGroup.position.set(0, 2.057, -0.012);
+    hatGroup.rotation.x = -0.038;
+    hatGroup.scale.set(0.43, 0.68, 0.43);
     this.boatmanNPCGroup.add(hatGroup);
 
     // Wide Flared Bamboo Woven Outer Cone
@@ -8471,7 +6357,8 @@ export class World3DEnvironment {
       map: getWovenBambooTexture(),
       roughness: 0.82
     });
-    const hat = new THREE.Mesh(new THREE.ConeGeometry(0.78, 0.28, 24), hatMat);
+    hatMat.side = THREE.DoubleSide;
+    const hat = new THREE.Mesh(new THREE.ConeGeometry(0.78, 0.28, 40, 1, true), hatMat);
     hat.castShadow = true;
     hatGroup.add(hat);
 
@@ -8507,35 +6394,31 @@ export class World3DEnvironment {
       hatGroup.add(rib);
     }
 
-    // Hat Chin String Tie with Jaw Knot & Dangling Cord Ends
-    const chinString = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.015, 6, 16, Math.PI), ropeMat);
-    chinString.rotation.set(-Math.PI / 2, 0, 0);
-    chinString.position.set(0, -0.22, 0.05);
-    hatGroup.add(chinString);
-
-    const chinKnot = new THREE.Mesh(new THREE.SphereGeometry(0.024, 6, 6), ropeMat);
-    chinKnot.position.set(0, -0.40, 0.08);
-    hatGroup.add(chinKnot);
-
-    for (const dx of [-0.015, 0.015]) {
-      const chinEnd = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.003, 0.14, 4), ropeMat);
-      chinEnd.position.set(dx, -0.47, 0.085);
-      chinEnd.rotation.z = dx > 0 ? -0.15 : 0.15;
-      hatGroup.add(chinEnd);
+    // Woven ties run in front of the ears and under the jaw.
+    const jaw = new THREE.Vector3(.022, -.393, .105);
+    for (const side of [-1, 1]) {
+      const tie = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * .191, -.073, -.006),
+        new THREE.Vector3(side * .177, -.247, .032),
+        new THREE.Vector3(side * .122, -.342, .081), jaw
+      ]);
+      const cord = new THREE.Mesh(new THREE.TubeGeometry(tie, 16, .0038, 6, false), ropeMat);
+      hatGroup.add(cord);
     }
+    const knot = new THREE.Mesh(new THREE.SphereGeometry(.011, 10, 8), ropeMat);
+    knot.position.copy(jaw);
+    hatGroup.add(knot);
 
-    // 14.11 Traditional Hand-Carved Sculling Oar (橹 / Yuloh)
-    const oarGroup = new THREE.Group();
-    oarGroup.position.set(0.58, 1.2, 0.12);
-    oarGroup.rotation.z = -0.25;
-
-    // Loom shaft
-    const oarShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.045, 2.4, 10), oarMat);
+    const oarShaft = new THREE.Mesh(new THREE.LatheGeometry([
+      new THREE.Vector2(.035, -1.20), new THREE.Vector2(.033, -.42),
+      new THREE.Vector2(.025, -.11), new THREE.Vector2(.025, .22),
+      new THREE.Vector2(.032, .48), new THREE.Vector2(.030, 1.19),
+      new THREE.Vector2(.025, 1.20), new THREE.Vector2(0, 1.20)
+    ], 24), oarMat);
     oarShaft.castShadow = true;
     oarGroup.add(oarShaft);
 
-    // Rounded handle grip (wrapped hemp texture)
-    const handleGrip = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.22, 8), ropeMat);
+    const handleGrip = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.19, 20), ropeMat);
     handleGrip.position.y = 1.1;
     oarGroup.add(handleGrip);
 
@@ -8633,6 +6516,7 @@ export class World3DEnvironment {
     beacon.name = "beacon";
     this.boatmanNPCGroup.add(beacon);
 
+    batchArchitecture(this.boatmanNPCGroup, [beacon]);
     this.root.add(this.boatmanNPCGroup);
   }
 
@@ -8705,15 +6589,16 @@ export class World3DEnvironment {
       this.sunLight.shadow.mapSize.width = 2048;
       this.sunLight.shadow.mapSize.height = 2048;
       this.sunLight.shadow.camera.near = 0.5;
-      this.sunLight.shadow.camera.far = 130;
-      this.sunLight.shadow.camera.left = -32;
-      this.sunLight.shadow.camera.right = 32;
-      this.sunLight.shadow.camera.top = 32;
-      this.sunLight.shadow.camera.bottom = -32;
+      this.sunLight.shadow.camera.far = 240;
+      this.sunLight.shadow.camera.left = -84;
+      this.sunLight.shadow.camera.right = 84;
+      this.sunLight.shadow.camera.top = 78;
+      this.sunLight.shadow.camera.bottom = -78;
       this.sunLight.shadow.normalBias = 0.02;
       this.sunLight.shadow.radius = 2.5;
       this.sunLight.shadow.bias = -0.0005;
-      this.root.add(this.sunLight);
+      this.sunLight.target.position.set(quay.centerX, 0, siteCenterZ);
+      this.root.add(this.sunLight, this.sunLight.target);
 
       this.ambientLight = new THREE.AmbientLight(0x283b38, 1.2);
       this.root.add(this.ambientLight);
@@ -8723,17 +6608,17 @@ export class World3DEnvironment {
     }
 
     if (time === "dusk") {
-      this.targetLighting.sunColor.setHex(0xffb46e);
-      this.targetLighting.sunIntensity = 3.8;
-      this.targetLighting.sunPosition.set(28, 22, -24);
+      this.targetLighting.sunColor.setHex(0xffc997);
+      this.targetLighting.sunIntensity = 2.55;
+      this.targetLighting.sunPosition.set(-27, 29, 17);
       this.targetLighting.ambientColor.setHex(0x66584e);
       this.targetLighting.ambientIntensity = 2.05;
-      this.targetLighting.hemisphereColor.setHex(0xffdfba);
+      this.targetLighting.hemisphereColor.setHex(0xd9e3e4);
       this.targetLighting.hemisphereGroundColor.setHex(0x465254);
-      this.targetLighting.hemisphereIntensity = 1.65;
+      this.targetLighting.hemisphereIntensity = 1.23;
       this.targetLighting.lampIntensity = 1.85;
       this.targetLighting.fogColor.setHex(0x161822);
-      this.targetLighting.fogDensity = 0.0055;
+      this.targetLighting.fogDensity = 0.0033;
       this.targetLighting.fireflyOpacity = 0.45;
       this.targetLighting.sunMotesOpacity = 0.65;
     } else if (time === "night") {
@@ -8747,7 +6632,7 @@ export class World3DEnvironment {
       this.targetLighting.hemisphereIntensity = 1.15;
       this.targetLighting.lampIntensity = 2.4;
       this.targetLighting.fogColor.setHex(0x0a1018);
-      this.targetLighting.fogDensity = 0.0065;
+      this.targetLighting.fogDensity = 0.0043;
       this.targetLighting.fireflyOpacity = 0.9;
       this.targetLighting.sunMotesOpacity = 0.0;
     } else {
@@ -8762,10 +6647,12 @@ export class World3DEnvironment {
       this.targetLighting.hemisphereIntensity = 1.55;
       this.targetLighting.lampIntensity = 1.1;
       this.targetLighting.fogColor.setHex(0x1c2228);
-      this.targetLighting.fogDensity = 0.005;
+      this.targetLighting.fogDensity = 0.0030;
       this.targetLighting.fireflyOpacity = 0.0;
       this.targetLighting.sunMotesOpacity = 0.85;
     }
+
+    this.targetLighting.sunPosition.multiplyScalar(3.6).add(this.sunLight.target.position);
 
     if (isInitial) {
       this.sunLight.color.copy(this.targetLighting.sunColor);
@@ -8788,6 +6675,10 @@ export class World3DEnvironment {
     }
     if (this.skyDomeMesh && this.skyTextures) {
       this.skyDomeMesh.material.map = this.skyTextures[time];
+      this.waterReflections.sky.value = this.skyTextures[time];
+      if (time === "night") this.waterReflections.bankTint.value.setRGB(0.17, 0.24, 0.36);
+      else if (time === "dawn") this.waterReflections.bankTint.value.setRGB(1.05, 0.98, 0.89);
+      else this.waterReflections.bankTint.value.setRGB(1, 1, 1);
       this.skyDomeMesh.material.needsUpdate = true;
     }
   }
@@ -8801,7 +6692,7 @@ export class World3DEnvironment {
         id: "curator",
         nameZh: "林馆长 (国家历史博物馆)",
         nameEn: "Curator Lin (Museum Director)",
-        position: new THREE.Vector3(-16, 1.0, -7),
+        position: new THREE.Vector3().copy(visits["curator"]),
         radius: 3.2,
         beaconColor: 0xffd685
       },
@@ -8809,7 +6700,7 @@ export class World3DEnvironment {
         id: "boatman",
         nameZh: "驳船老船夫 (新加坡河码头)",
         nameEn: "Old Boatman (River Pier)",
-        position: new THREE.Vector3(0, 0.8, -2.4),
+        position: new THREE.Vector3().copy(visits["boatman"]),
         radius: 3.2,
         beaconColor: 0xff9900
       },
@@ -8817,55 +6708,61 @@ export class World3DEnvironment {
         id: "badang-stone",
         nameZh: "巴当巨石遗址",
         nameEn: "Badang Megalith",
-        position: new THREE.Vector3(-6, 1.0, -8),
+        position: new THREE.Vector3().copy(visits["badang-stone"]),
         radius: 3.5,
-        beaconColor: 0xd1a95d
+        beaconColor: 0xd1a95d,
+        investigation: { targetDistance: 8.4, targetPolar: 1.23, targetOffset: new THREE.Vector3(0, 1.4, -3.4), lookDirection: 0.29 }
       },
       {
         id: "rune-plaque",
         nameZh: "狮门古文字碑",
         nameEn: "Ancient Rune Plaque",
-        position: new THREE.Vector3(9, 1.0, -8),
+        position: new THREE.Vector3().copy(visits["rune-plaque"]),
         radius: 3.5,
-        beaconColor: 0x3de0c8
+        beaconColor: 0x3de0c8,
+        investigation: { targetDistance: 8.6, targetPolar: 1.30, targetOffset: new THREE.Vector3(0, 1.8, -3.3), lookDirection: -0.22 }
       },
       {
         id: "harbor-seal",
         nameZh: "海门机关要塞",
         nameEn: "Harbor Astrolabe Gate",
-        position: new THREE.Vector3(18, 1.0, 3.0),
+        position: new THREE.Vector3().copy(visits["harbor-seal"]),
         radius: 4.2,
-        beaconColor: 0xffaa44
+        beaconColor: 0xffaa44,
+        investigation: { targetDistance: 15, targetPolar: 1.31, targetOffset: new THREE.Vector3(0, 3.6, -5.0), lookDirection: 0.18 }
       },
       {
         id: "spirit-chime",
         nameZh: "灵界清音入口",
         nameEn: "Spirit Realm Gateway",
-        position: new THREE.Vector3(-14, 1.0, 16),
+        position: new THREE.Vector3().copy(visits["spirit-chime"]),
         radius: 4.0,
-        beaconColor: 0x3de0c8
+        beaconColor: 0x3de0c8,
+        investigation: { targetDistance: 14.5, targetPolar: 1.27, targetOffset: new THREE.Vector3(0, 3.5, 4), lookDirection: Math.PI - 0.18 }
       },
       {
         id: "museum",
         nameZh: "新加坡历史博物馆",
         nameEn: "National History Museum",
-        position: new THREE.Vector3(-20, 1.0, -10),
+        position: new THREE.Vector3().copy(visits["museum"]),
         radius: 4.5,
-        beaconColor: 0xffd685
+        beaconColor: 0xffd685,
+        investigation: { targetDistance: 19.8, targetPolar: 1.28, targetOffset: new THREE.Vector3(0, 3.9, -2.5), lookDirection: 0.28 }
       },
       {
         id: "merlion",
         nameZh: "鱼尾狮喷泉圣像",
         nameEn: "Merlion Fountain",
-        position: new THREE.Vector3(16, 1.0, -10),
+        position: new THREE.Vector3().copy(visits["merlion"]),
         radius: 3.8,
-        beaconColor: 0x80e5ff
+        beaconColor: 0x80e5ff,
+        investigation: { targetDistance: 18.5, targetPolar: 1.35, targetOffset: new THREE.Vector3(0, 4.34, 0.4), lookDirection: -0.48 }
       },
       {
         id: "hop-hing",
         nameZh: "合兴茶庄 (百年茗茶)",
         nameEn: "Hop Hing Tea House (Heritage Teahouse)",
-        position: new THREE.Vector3(6.20, 1.20, 14.00),
+        position: new THREE.Vector3().copy(visits["hop-hing"]),
         radius: 3.2,
         beaconColor: 0xa8525b,
         promptZh: "探查五脚基茶客品茗与宋代青瓷器具",
@@ -8875,6 +6772,7 @@ export class World3DEnvironment {
         investigation: {
           targetDistance: 5.2,
           targetPolar: 1.25,
+          lookDirection: Math.PI,
           targetOffset: new THREE.Vector3(0, 0.35, 0)
         }
       },
@@ -8882,7 +6780,7 @@ export class World3DEnvironment {
         id: "guan-huat",
         nameZh: "源发香料行 (传统香料)",
         nameEn: "Guan Huat Spice Merchant (Traditional Spice)",
-        position: new THREE.Vector3(-6.20, 1.20, 14.00),
+        position: new THREE.Vector3().copy(visits["guan-huat"]),
         radius: 3.2,
         beaconColor: 0x3d7a6e,
         promptZh: "探查南洋传统肉豆蔻、胡椒与香料麻袋",
@@ -8892,6 +6790,7 @@ export class World3DEnvironment {
         investigation: {
           targetDistance: 5.2,
           targetPolar: 1.25,
+          lookDirection: Math.PI,
           targetOffset: new THREE.Vector3(0, 0.35, 0)
         }
       }
@@ -8921,6 +6820,13 @@ export class World3DEnvironment {
     const museumReady = restoredCount >= 4 || museumComplete;
     const museumRestored = !!museumComplete;
 
+    this.repairedSeams.visible = badangRestored;
+    for (let i = 0; i < this.megalithPieces.length; i++) {
+      const piece = this.megalithPieces[i];
+      const x = stoneCenters[i];
+      piece.position.set(x * (badangRestored ? 1 : 1.24), badangRestored ? 0 : -0.08 * Math.abs(x), 0);
+      piece.rotation.set(0, badangRestored ? 0 : x * 0.21, badangRestored ? 0 : -x * 0.13);
+    }
     this.applyCueState(this.badangCue, badangRestored ? "restored" : "pending");
     this.applyCueState(this.runeCue, runeRestored ? "restored" : "pending");
     this.applyCueState(this.harborCue, harborRestored ? "restored" : "pending");
@@ -9113,11 +7019,13 @@ export class World3DEnvironment {
   /* 18. Animation Loop Updates                                     */
   /* -------------------------------------------------------------- */
   public update(time: number, delta: number) {
+    this.rainLeafTime.value = time;
     // Tropical breeze modulation: w(t) = sin(1.1t) * 0.7 + sin(2.4t + 0.6) * 0.3
     const breeze = Math.sin(1.1 * time) * 0.7 + Math.sin(2.4 * time + 0.6) * 0.3;
 
     // 1. Hydrodynamic River System Gerstner wave displacement & optical depth
     if (this.waterMesh && this.waterBasePositions) {
+      this.waterReflections.time.value = time;
       this.hydroSystem.update(time, delta);
       const pos = this.waterGeo.attributes.position;
       const colAttr = this.waterGeo.attributes.color as THREE.BufferAttribute | undefined;
@@ -9126,9 +7034,9 @@ export class World3DEnvironment {
       for (let i = 0; i < count; i++) {
         const u = this.waterBasePositions[i * 3];
         const v = this.waterBasePositions[i * 3 + 1];
-        // Coordinate transform: u = x + 4.0 => x0 = u - 4.0; v = 2.5 - z => z0 = 2.5 - v
+        // Coordinate transform: u = x + 4.0 => x0 = u - 4.0; v = riverCenterZ - z => z0 = riverCenterZ - v
         const x0 = u - 4.0;
-        const z0 = 2.5 - v;
+        const z0 = riverCenterZ - v;
 
         this.hydroSystem.computeDisplacement(x0, z0, time, this.scratchHydroDisp);
 
@@ -9141,11 +7049,11 @@ export class World3DEnvironment {
         );
 
         if (colAttr) {
-          const depth = (this.hydroSystem.baseElevation + this.scratchHydroDisp.y) - (-0.45);
+          const depth = (this.hydroSystem.baseElevation + this.scratchHydroDisp.y) - quay.bedY;
           this.hydroSystem.computeDepthColor(depth, this.scratchHydroColor);
           const foam = this.hydroSystem.computeFoam(x0, z0, time);
           if (foam > 0.01) {
-            this.scratchHydroColor.lerp(this.scratchWhiteColor, foam * 0.85);
+            this.scratchHydroColor.lerp(this.scratchWhiteColor, foam * 0.51);
           }
           colAttr.setXYZ(i, this.scratchHydroColor.r, this.scratchHydroColor.g, this.scratchHydroColor.b);
         }
@@ -9156,6 +7064,8 @@ export class World3DEnvironment {
         this.waterGeo.computeVertexNormals();
       }
 
+      const rippleMap = (this.waterMesh.material as THREE.MeshStandardMaterial).bumpMap;
+      if (rippleMap) rippleMap.offset.set((time * 0.014) % 1, (time * 0.008) % 1);
       if (this.riverBedCausticsTexture) {
         this.riverBedCausticsTexture.offset.x = (time * 0.04) % 1.0;
         this.riverBedCausticsTexture.offset.y = (time * 0.02) % 1.0;
@@ -9171,13 +7081,14 @@ export class World3DEnvironment {
 
     // 3. Merlion cascading water jet particles
     if (this.merlionWaterParticles) {
+      this.fountainFlow.uniforms.time.value = time;
       const positions = this.merlionWaterParticles.geometry.attributes.position.array as Float32Array;
       const count = positions.length / 3;
       for (let i = 0; i < count; i++) {
-        const t = (time * 0.85 + i / count) % 1.0;
-        positions[i * 3] = Math.sin(time * 3 + i) * 0.12;
-        positions[i * 3 + 1] = 5.0 - t * t * 4.8;
-        positions[i * 3 + 2] = 1.4 + t * 8.2;
+        const t = (time * 0.85 + i * 0.618034) % 1;
+        positions[i * 3] = Math.sin(time * 3 + i) * (0.014 + 0.17 * t * t);
+        positions[i * 3 + 1] = fountainHeight(t);
+        positions[i * 3 + 2] = fountainDepth(t);
       }
       this.merlionWaterParticles.geometry.attributes.position.needsUpdate = true;
     }
@@ -9198,8 +7109,8 @@ export class World3DEnvironment {
         const r = 0.4 + phase * 2.2;
         const driftX = Math.sin(time * 1.2) * 0.25 * phase;
         this.merlionMistPositions[i * 3] = Math.cos(angle) * r + driftX;
-        this.merlionMistPositions[i * 3 + 1] = 0.1 + Math.sin(phase * Math.PI) * 0.95;
-        this.merlionMistPositions[i * 3 + 2] = 9.4 + Math.sin(angle) * r;
+        this.merlionMistPositions[i * 3 + 1] = fountainHeight(1) + Math.sin(phase * Math.PI) * 0.95;
+        this.merlionMistPositions[i * 3 + 2] = fountainImpactZ + Math.sin(angle) * r;
       }
       this.merlionSprayMist.geometry.attributes.position.needsUpdate = true;
     }
@@ -9242,100 +7153,13 @@ export class World3DEnvironment {
       }
     }
 
-    // 5. Dynamic Bumboat Buoyancy & Wave Pitch/Roll (4-point sampling) with Stream Surge Drift
-    const hullLength = 4.8;
-    const hullWidth = 1.6;
-    const draftOffset = 0.15;
-    const dampFactor = Math.min(1.0, delta * 4.0);
-
     for (let i = 0; i < this.sampanBoats.length; i++) {
-      const boat = this.sampanBoats[i];
-      const base = this.bumboatBasePositions[i] || { x: boat.position.x, z: boat.position.z, yaw: boat.rotation.y };
-      const surge = Math.sin(time * 0.45 + i * 1.5) * 0.08 + 0.06;
-      const sway = Math.cos(time * 0.35 + i * 1.1) * 0.04;
-      boat.position.x = base.x + surge;
-      boat.position.z = base.z + sway;
-      const yawSway = Math.sin(time * 0.38 + i * 1.7) * 0.025;
-      boat.rotation.y = base.yaw + yawSway;
-
-      const bx = boat.position.x;
-      const bz = boat.position.z;
-      const yaw = boat.rotation.y;
-
-      const sinYaw = Math.sin(yaw);
-      const cosYaw = Math.cos(yaw);
-
-      // Support points half-spans: 0.4 * L and 0.4 * W
-      const halfL = 0.4 * hullLength;
-      const halfW = 0.4 * hullWidth;
-
-      // Bow: local (0, +halfL)
-      const xBow = bx + halfL * sinYaw;
-      const zBow = bz + halfL * cosYaw;
-
-      // Stern: local (0, -halfL)
-      const xStern = bx - halfL * sinYaw;
-      const zStern = bz - halfL * cosYaw;
-
-      // Starboard (+X): local (+halfW, 0)
-      const xStbd = bx + halfW * cosYaw;
-      const zStbd = bz - halfW * sinYaw;
-
-      // Port (-X): local (-halfW, 0)
-      const xPort = bx - halfW * cosYaw;
-      const zPort = bz + halfW * sinYaw;
-
-      const hBow = getRiverWaveElevation(xBow, zBow, time);
-      const hStern = getRiverWaveElevation(xStern, zStern, time);
-      const hPort = getRiverWaveElevation(xPort, zPort, time);
-      const hStbd = getRiverWaveElevation(xStbd, zStbd, time);
-
-      // Pitch angle: high bow tilts bow up (negative rotation around local X)
-      const targetPitch = -Math.atan((hBow - hStern) / (0.8 * hullLength));
-      // Roll angle: high starboard tilts starboard up (positive rotation around local Z)
-      const targetRoll = Math.atan((hStbd - hPort) / (0.8 * hullWidth));
-
-      // Center elevation derived from 4 points + draft offset
-      const hCenter = (hBow + hStern + hPort + hStbd) / 4.0;
-      const targetY = hCenter + draftOffset;
-
-      boat.position.y = THREE.MathUtils.lerp(boat.position.y, targetY, dampFactor);
-      boat.rotation.x = THREE.MathUtils.lerp(boat.rotation.x, targetPitch, dampFactor);
-      boat.rotation.z = THREE.MathUtils.lerp(boat.rotation.z, targetRoll, dampFactor);
+      floatLighter(this.sampanBoats[i], lighterBerths[i], this.hydroSystem, time, delta, this.scratchHydroDisp);
     }
-
-    // 5.1 Dynamic Physical Mooring Catenary Ropes with Water Floor
-    const ropeSegs = 8;
-    for (let i = 0; i < this.mooringRopes.length; i++) {
-      const rope = this.mooringRopes[i];
-      const boat = this.sampanBoats[rope.boatIdx];
-      if (!boat) continue;
-
-      World3DEnvironment.SCRATCH_BITT_WORLD.copy(rope.bittLocal);
-      World3DEnvironment.SCRATCH_BITT_WORLD.applyEuler(boat.rotation);
-      World3DEnvironment.SCRATCH_BITT_WORLD.add(boat.position);
-
-      const p0 = World3DEnvironment.SCRATCH_BITT_WORLD;
-      const p1 = rope.anchorWorld;
-
-      const dx = p1.x - p0.x;
-      const dz = p1.z - p0.z;
-      const dist = Math.sqrt(dx * dx + dz * dz);
-      const slack = Math.max(0.04, 0.45 - dist * 0.08);
-
-      for (let s = 0; s <= ropeSegs; s++) {
-        const t = s / ropeSegs;
-        const rx = p0.x + dx * t;
-        const rz = p0.z + dz * t;
-        const sagY = -slack * 4.0 * t * (1.0 - t);
-        const ry = (p0.y * (1.0 - t) + p1.y * t) + sagY;
-        const waterY = getRiverWaveElevation(rx, rz, time);
-
-        rope.positions[s * 3] = rx;
-        rope.positions[s * 3 + 1] = Math.max(waterY + 0.015, ry);
-        rope.positions[s * 3 + 2] = rz;
-      }
-      rope.line.geometry.attributes.position.needsUpdate = true;
+    for (const mooring of this.mooringRopes) {
+      const boat = this.sampanBoats[mooring.boatIdx];
+      const lead = World3DEnvironment.SCRATCH_BITT_WORLD.copy(mooring.bittLocal).applyEuler(boat.rotation).add(boat.position);
+      updateMooringLine(mooring.line, lead, mooring.anchorWorld);
     }
 
     // 5.2 Subaquatic Stream Grass Fluid Drag Oscillation
@@ -9350,8 +7174,7 @@ export class World3DEnvironment {
 
     // 8. Unified 3D Wind Vector Field Driven Sway (Banyan, Chimes, Ribbons, Lanterns, Foliage)
     // 8.1 Centennial Banyan Tree
-    const banyanWind = UnifiedWindField.sample(-2.0, 4.0, -18.0, time, World3DEnvironment.STATIC_WIND);
-    const banyanWindMag = Math.sqrt(banyanWind.x * banyanWind.x + banyanWind.z * banyanWind.z);
+    const banyanWind = UnifiedWindField.sample(-3, 4, -24, time, World3DEnvironment.STATIC_WIND);
     for (let i = 0; i < this.banyanAerialRoots.length; i++) {
       const rootPivot = this.banyanAerialRoots[i];
       const phase = i * 0.85;
@@ -9361,16 +7184,19 @@ export class World3DEnvironment {
 
     for (let i = 0; i < this.banyanCanopies.length; i++) {
       const canopy = this.banyanCanopies[i];
-      const foliageBreathe = 1.0 + Math.sin(time * 1.2 + i * 0.9) * 0.02 * (banyanWindMag / 1.5);
-      canopy.scale.set(
-        foliageBreathe * (1.0 - 0.012 * banyanWind.x),
-        foliageBreathe,
-        foliageBreathe * (1.0 + 0.012 * banyanWind.z)
-      );
+      const gust = Math.sin(time * 1.07 + i * 0.87) * 0.006;
+      canopy.rotation.z = gust * banyanWind.x;
+      canopy.rotation.x = gust * -banyanWind.z;
+    }
+    for (let i = 0; i < this.palmCanopies.length; i++) {
+      const crown = this.palmCanopies[i];
+      const sway = 0.015 * Math.sin(time * 0.98 + i * 1.79);
+      crown.rotation.x = sway * banyanWind.z;
+      crown.rotation.z = -sway * banyanWind.x;
     }
 
     // 8.2 Spirit Gateway Bronze Chimes & Silk Talisman Ribbons
-    const archWind = UnifiedWindField.sample(-20.5, 5.65, -4.8, time, World3DEnvironment.STATIC_WIND);
+    const archWind = UnifiedWindField.sample(-23, 5.65, -9.8, time, World3DEnvironment.STATIC_WIND);
     for (let i = 0; i < this.portalChimes.length; i++) {
       const item = this.portalChimes[i];
       const phase = i * 1.1;
@@ -9381,7 +7207,7 @@ export class World3DEnvironment {
     }
 
     // 8.3 Shophouse Red Lanterns (Five-Foot-Way Arcade)
-    const shophouseWind = UnifiedWindField.sample(-2.0, 2.7, 14.0, time, World3DEnvironment.STATIC_WIND);
+    const shophouseWind = UnifiedWindField.sample(-2, 2.7, quay.marketZ - 1.5, time, World3DEnvironment.STATIC_WIND);
     for (let i = 0; i < this.shophouseLanternPivots.length; i++) {
       const pivot = this.shophouseLanternPivots[i];
       const phase = i * 0.95;
@@ -9480,7 +7306,7 @@ export class World3DEnvironment {
 
     // 11. Curator & Boatman subtle idle breathing & beacon float
     if (this.curatorNPCGroup) {
-      this.curatorNPCGroup.position.y = 1.23 + Math.sin(time * 2.2) * 0.015;
+      this.curatorNPCGroup.position.y = visits.curator.y + Math.sin(time * 2.2) * 0.015;
       const beacon = this.curatorNPCGroup.getObjectByName("beacon");
       if (beacon) {
         beacon.rotation.y += delta * 1.8;
@@ -9488,7 +7314,7 @@ export class World3DEnvironment {
       }
     }
     if (this.boatmanNPCGroup) {
-      this.boatmanNPCGroup.position.y = 0.75 + Math.sin(time * 1.8 + 1.0) * 0.015;
+      this.boatmanNPCGroup.position.y = visits.boatman.y + Math.sin(time * 1.8 + 1.0) * 0.015;
       const beacon = this.boatmanNPCGroup.getObjectByName("beacon");
       if (beacon) {
         beacon.rotation.y += delta * 1.8;
@@ -9503,6 +7329,9 @@ export class World3DEnvironment {
   }
 
   public dispose() {
+    this.rainTreeFinish.depth.dispose();
+    this.rainTreeFinish.leaves.map?.dispose();
+    this.waterReflections.dispose();
     if (this.lifeScenes) {
       this.lifeScenes.dispose();
     }

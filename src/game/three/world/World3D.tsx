@@ -1,3 +1,4 @@
+import { quay, siteCenterZ, visits } from "./riverfrontLayout";
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import * as THREE from "three";
 import { World3DEnvironment, type LandmarkTrigger, type TimeOfDay } from "./World3DEnvironment";
@@ -17,6 +18,7 @@ export type World3DProps = {
   inventory?: Array<{ id: string; name?: string; detail?: string }>;
   flags?: Record<string, boolean>;
   modalOpen?: boolean;
+  coveredByViewer?: boolean;
   muted?: boolean;
   onClose: () => void;
   onOpenWorkshop?: (type: "jigsaw" | "runes" | "lock") => void;
@@ -46,7 +48,8 @@ export interface CameraControllerState {
 }
 
 // Pre-allocated static scratch vectors to guarantee zero heap allocations in render loop
-const STATIC_DIORAMA_TARGET = new THREE.Vector3(-2.0, 0.5, -1.5);
+// Aim towards the near edge so the plinth and the museum dome share the frame.
+const STATIC_DIORAMA_TARGET = new THREE.Vector3(quay.centerX, -2, siteCenterZ + 11);
 const STATIC_BLEND_TARGET = new THREE.Vector3();
 const STATIC_INPUT = new THREE.Vector2();
 const STATIC_NAV_TARGET = new THREE.Vector3();
@@ -58,7 +61,8 @@ export class World3DCameraController {
   private readonly SENSITIVITY_X = 0.0055;
   private readonly SENSITIVITY_Y = 0.0045;
   private readonly DAMPING_LAMBDA = 5.8; // e^(-5.8 * dt) -> ~0.91 per 60fps frame
-  private readonly VELOCITY_SMOOTH_BETA = 0.40;
+  private readonly DRAG_SLOP = 4; // CSS pixels, measured from the press point
+  private readonly RELEASE_SPEED_LIMIT = 4; // radians per second
   private readonly VELOCITY_CUTOFF = 1e-4;
 
   public readonly POLAR_MIN = 0.20;
@@ -70,156 +74,141 @@ export class World3DCameraController {
   private readonly K_FOV = 4.8;
   private readonly K_LOOKAT_Y = 6.0;
 
-  private userZoomDistance = 14.0;
+  private landingBearing: number | null = null;
+  private userZoomDistance = 7.8;
   private macroZoomDistance = 5.2;
+  private macroBaseDistance = 5.2;
+  private readonly detailPoint = new THREE.Vector3();
+  private readonly detailFrom = new THREE.Vector3();
+  private readonly viewDirection = new THREE.Vector3();
+  private detailDistance = 0;
+  private detailEntryDistance = 0;
+  private normalNear: number | null = null;
   private prevMouseX = 0;
   private prevMouseY = 0;
   private prevMouseMoveTime = 0;
-  private prevPinchDist = 0;
-  private isTouchPinching = false;
+  public didOrbit = false;
+  private manualOrbit = false;
+  private previousView = "follow";
 
   constructor(initialTarget: THREE.Vector3) {
     this.state = {
-      currentDistance: 14.0,
-      targetDistance: 14.0,
-      currentPolar: 0.85,
-      targetPolar: 0.85,
-      azimuth: 0.65,
+      currentDistance: this.userZoomDistance,
+      targetDistance: this.userZoomDistance,
+      currentPolar: 1.37,
+      targetPolar: 1.37,
+      azimuth: -1.98,
       target: initialTarget.clone(),
       angularVelocityX: 0,
       angularVelocityY: 0,
       isDragging: false,
       isCloseUp: false,
-      currentFov: 45.0,
-      targetFov: 45.0,
-      lookAtYOffset: 0.80
+      currentFov: 51.0,
+      targetFov: 51.0,
+      lookAtYOffset: 1.15
     };
   }
 
   public handleMouseDown(e: MouseEvent): void {
-    if (e.button === 0 || e.button === 2) {
-      this.state.isDragging = true;
-      this.prevMouseX = e.clientX;
-      this.prevMouseY = e.clientY;
-      this.prevMouseMoveTime = performance.now();
-      this.state.angularVelocityX = 0;
-      this.state.angularVelocityY = 0;
-    }
+    this.state.isDragging = true;
+    this.didOrbit = false;
+    this.prevMouseX = e.clientX;
+    this.prevMouseY = e.clientY;
+    this.prevMouseMoveTime = e.timeStamp ?? performance.now();
+    this.state.angularVelocityX = this.state.angularVelocityY = 0;
   }
 
   public handleMouseMove(e: MouseEvent): void {
     if (!this.state.isDragging) return;
-    const now = performance.now();
-    const dt = Math.max((now - this.prevMouseMoveTime) / 1000, 0.005);
-    this.prevMouseMoveTime = now;
-
-    const deltaX = e.clientX - this.prevMouseX;
-    const deltaY = e.clientY - this.prevMouseY;
+    const dx = e.clientX - this.prevMouseX;
+    const dy = e.clientY - this.prevMouseY;
+    if (!this.didOrbit && dx * dx + dy * dy <= this.DRAG_SLOP ** 2) return;
+    if (dx === 0 && dy === 0) return;
+    this.didOrbit = this.manualOrbit = true;
+    this.landingBearing = null;
+    const now = e.timeStamp ?? performance.now();
+    const dt = Math.max((now - this.prevMouseMoveTime) / 1000, 0.004);
     this.prevMouseX = e.clientX;
     this.prevMouseY = e.clientY;
+    this.prevMouseMoveTime = now;
 
-    const dPhi = -deltaX * this.SENSITIVITY_X;
-    const dTheta = -deltaY * this.SENSITIVITY_Y;
-
-    this.state.azimuth += dPhi;
-    this.state.currentPolar = Math.max(this.POLAR_MIN, Math.min(this.POLAR_MAX, this.state.currentPolar + dTheta));
+    const yaw = -dx * this.SENSITIVITY_X;
+    const oldPolar = this.state.currentPolar;
+    this.state.azimuth += yaw;
+    this.state.currentPolar = THREE.MathUtils.clamp(oldPolar - dy * this.SENSITIVITY_Y, this.POLAR_MIN, this.polarLimit);
     this.state.targetPolar = this.state.currentPolar;
 
-    const instVelX = dPhi / dt;
-    const instVelY = dTheta / dt;
-
-    // Rolling velocity tracking during drag
-    this.state.angularVelocityX = this.state.angularVelocityX * (1 - this.VELOCITY_SMOOTH_BETA) + instVelX * this.VELOCITY_SMOOTH_BETA;
-    this.state.angularVelocityY = this.state.angularVelocityY * (1 - this.VELOCITY_SMOOTH_BETA) + instVelY * this.VELOCITY_SMOOTH_BETA;
+    const weight = 1 - Math.exp(-dt / 0.035);
+    const limit = this.RELEASE_SPEED_LIMIT;
+    this.state.angularVelocityX = THREE.MathUtils.lerp(this.state.angularVelocityX, THREE.MathUtils.clamp(yaw / dt, -limit, limit), weight);
+    this.state.angularVelocityY = THREE.MathUtils.lerp(this.state.angularVelocityY, THREE.MathUtils.clamp((this.state.currentPolar - oldPolar) / dt, -limit, limit), weight);
   }
 
-  public handleMouseUp(): void {
-    const now = performance.now();
-    if (now - this.prevMouseMoveTime > 70) {
-      this.state.angularVelocityX = 0;
-      this.state.angularVelocityY = 0;
+  public handleMouseUp(time = performance.now(), cancel = false): void {
+    if (cancel || time - this.prevMouseMoveTime > 70) {
+      this.state.angularVelocityX = this.state.angularVelocityY = 0;
     }
     this.state.isDragging = false;
   }
 
-  public handleTouchStart(e: TouchEvent): void {
-    if (e.touches.length === 1) {
-      this.isTouchPinching = false;
-      this.state.isDragging = true;
-      this.prevMouseX = e.touches[0].clientX;
-      this.prevMouseY = e.touches[0].clientY;
-      this.prevMouseMoveTime = performance.now();
-      this.state.angularVelocityX = 0;
-      this.state.angularVelocityY = 0;
-    } else if (e.touches.length === 2) {
-      this.isTouchPinching = true;
-      this.state.isDragging = false;
-      this.prevPinchDist = Math.hypot(
-        e.touches[1].clientX - e.touches[0].clientX,
-        e.touches[1].clientY - e.touches[0].clientY
-      );
-    }
+  private get polarLimit() {
+    return this.inspectingDetail ? Math.PI - this.POLAR_MIN : this.POLAR_MAX;
   }
 
-  public handleTouchMove(e: TouchEvent): void {
-    if (e.touches.length === 2 && this.isTouchPinching) {
-      const dist = Math.hypot(
-        e.touches[1].clientX - e.touches[0].clientX,
-        e.touches[1].clientY - e.touches[0].clientY
-      );
-      const delta = (this.prevPinchDist - dist) * 2.5;
-      this.prevPinchDist = dist;
-      this.handleWheel(delta);
-      return;
-    }
-    if (e.touches.length !== 1 || !this.state.isDragging || this.isTouchPinching) return;
-    const now = performance.now();
-    const dt = Math.max((now - this.prevMouseMoveTime) / 1000, 0.005);
-    this.prevMouseMoveTime = now;
-
-    const touchX = e.touches[0].clientX;
-    const touchY = e.touches[0].clientY;
-    const deltaX = touchX - this.prevMouseX;
-    const deltaY = touchY - this.prevMouseY;
-    this.prevMouseX = touchX;
-    this.prevMouseY = touchY;
-
-    const dPhi = -deltaX * this.SENSITIVITY_X;
-    const dTheta = -deltaY * this.SENSITIVITY_Y;
-
-    this.state.azimuth += dPhi;
-    this.state.currentPolar = Math.max(this.POLAR_MIN, Math.min(this.POLAR_MAX, this.state.currentPolar + dTheta));
-    this.state.targetPolar = this.state.currentPolar;
-
-    const instVelX = dPhi / dt;
-    const instVelY = dTheta / dt;
-
-    this.state.angularVelocityX = this.state.angularVelocityX * (1 - this.VELOCITY_SMOOTH_BETA) + instVelX * this.VELOCITY_SMOOTH_BETA;
-    this.state.angularVelocityY = this.state.angularVelocityY * (1 - this.VELOCITY_SMOOTH_BETA) + instVelY * this.VELOCITY_SMOOTH_BETA;
+  public get inspectingDetail() {
+    return this.detailDistance > 0;
   }
 
-  public handleTouchEnd(e: TouchEvent): void {
-    if (e.touches.length < 2) {
-      this.isTouchPinching = false;
+  public focusDetail(point: THREE.Vector3, eye: THREE.Vector3, player: THREE.Vector3) {
+    this.detailEntryDistance = Math.max(1.2, point.distanceTo(eye));
+    this.detailDistance = this.detailEntryDistance;
+    // Move the orbit pivot down the original line of sight before panning
+    // towards the picked point. The first wheel tick keeps the same eye.
+    this.viewDirection.copy(this.state.target);
+    this.viewDirection.y += this.state.lookAtYOffset;
+    this.viewDirection.sub(eye).normalize();
+    if (this.viewDirection.lengthSq()) {
+      this.state.target.copy(eye).addScaledVector(this.viewDirection, this.detailEntryDistance);
+      this.state.currentDistance = this.detailEntryDistance;
+      this.state.currentPolar = Math.acos(THREE.MathUtils.clamp(-this.viewDirection.y, -1, 1));
+      this.state.azimuth = Math.atan2(-this.viewDirection.x, -this.viewDirection.z);
+      this.state.lookAtYOffset = 0;
     }
-    if (e.touches.length === 0) {
-      this.handleMouseUp();
-    }
+    this.detailPoint.copy(point);
+    this.detailFrom.copy(player);
+    this.landingBearing = null;
+    this.state.angularVelocityX = this.state.angularVelocityY = 0;
   }
 
   public handleWheel(deltaY: number): void {
+    if (this.inspectingDetail) {
+      this.detailDistance = Math.max(0.86, this.detailDistance * Math.exp(THREE.MathUtils.clamp(deltaY * 0.0029, -1.8, 1.8)));
+      if (this.detailDistance >= this.detailEntryDistance * 1.06) this.detailDistance = 0;
+      return;
+    }
     const zoomStep = deltaY * 0.015;
     if (this.state.isCloseUp) {
-      this.macroZoomDistance = Math.max(3.8, Math.min(8.0, this.macroZoomDistance + zoomStep));
+      this.macroZoomDistance = THREE.MathUtils.clamp(
+        this.macroZoomDistance + zoomStep,
+        this.macroBaseDistance * 0.73,
+        this.macroBaseDistance * 1.54
+      );
       this.state.targetDistance = this.macroZoomDistance;
     } else {
-      this.userZoomDistance = Math.max(6.0, Math.min(24.0, this.userZoomDistance + zoomStep));
+      this.userZoomDistance = THREE.MathUtils.clamp(this.userZoomDistance + zoomStep, 1.65, 24);
       this.state.targetDistance = this.userZoomDistance;
     }
   }
 
   public resetMacroDistance(dist = 5.2): void {
+    this.landingBearing = null;
+    this.macroBaseDistance = dist;
     this.macroZoomDistance = dist;
+  }
+
+  public faceLandmark(bearing: number) {
+    this.landingBearing = bearing;
+    this.state.angularVelocityX = 0;
   }
 
   public update(
@@ -232,8 +221,14 @@ export class World3DCameraController {
     const dt = Math.min(delta, 0.1);
 
     // 1. Determine Operational Mode
+    if (isBirdsEye || this.detailFrom.distanceToSquared(playerPos) > 0.09) this.detailDistance = 0;
     const isCloseUp = activeLandmark !== null && !isBirdsEye;
     this.state.isCloseUp = isCloseUp;
+    const view = this.inspectingDetail ? "detail" : isBirdsEye ? "overview" : activeLandmark?.id ?? "follow";
+    if (view !== this.previousView) {
+      this.previousView = view;
+      this.manualOrbit = this.state.isDragging && this.didOrbit;
+    }
 
     // 2. Compute Mode-Specific Targets
     let desiredTargetPos: THREE.Vector3;
@@ -244,13 +239,22 @@ export class World3DCameraController {
 
     if (isBirdsEye) {
       desiredTargetPos = STATIC_DIORAMA_TARGET;
-      desiredDistance = 32.0;
+      desiredDistance = 185;
       desiredPolar = 0.78;
-      desiredFov = 45.0;
+      // Preserve the horizontal view on narrow screens without retreating into the fog.
+      desiredFov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.max(Math.tan(Math.PI / 8), 0.515 / camera.aspect)));
       desiredLookAtY = 0.0;
+    } else if (this.inspectingDetail) {
+      desiredTargetPos = this.detailPoint;
+      desiredDistance = this.detailDistance;
+      desiredPolar = this.state.currentPolar;
+      desiredFov = 45;
+      desiredLookAtY = 0;
     } else if (isCloseUp && activeLandmark) {
       // Macro Investigation: blend player and landmark focus (35% player, 65% landmark)
       STATIC_BLEND_TARGET.copy(playerPos).multiplyScalar(0.35).addScaledVector(activeLandmark.position, 0.65);
+      const offset = activeLandmark.investigation?.targetOffset;
+      if (offset) STATIC_BLEND_TARGET.add(offset);
       desiredTargetPos = STATIC_BLEND_TARGET;
       desiredDistance = this.macroZoomDistance;
       desiredPolar = activeLandmark.investigation?.targetPolar ?? 1.28; // eye-level dip (~73.3 deg)
@@ -260,44 +264,49 @@ export class World3DCameraController {
       // Follow Mode
       desiredTargetPos = playerPos;
       desiredDistance = this.userZoomDistance;
-      desiredPolar = 0.85;
-      desiredFov = 45.0;
-      desiredLookAtY = 0.80;
+      desiredPolar = 1.37;
+      desiredFov = 51.0;
+      desiredLookAtY = 1.15;
     }
 
     this.state.targetDistance = desiredDistance;
-    this.state.targetPolar = desiredPolar;
+    this.state.targetPolar = this.manualOrbit ? this.state.currentPolar : desiredPolar;
     this.state.targetFov = desiredFov;
 
     // 3. Angular Inertial Coasting & Damping
     if (!this.state.isDragging) {
       const decay = Math.exp(-this.DAMPING_LAMBDA * dt);
+      const travel = (1 - decay) / this.DAMPING_LAMBDA;
+      this.state.azimuth += this.state.angularVelocityX * travel;
+      this.state.currentPolar += this.state.angularVelocityY * travel;
       this.state.angularVelocityX *= decay;
       this.state.angularVelocityY *= decay;
 
       if (Math.abs(this.state.angularVelocityX) < this.VELOCITY_CUTOFF) this.state.angularVelocityX = 0;
       if (Math.abs(this.state.angularVelocityY) < this.VELOCITY_CUTOFF) this.state.angularVelocityY = 0;
 
-      this.state.azimuth += this.state.angularVelocityX * dt;
-      this.state.currentPolar += this.state.angularVelocityY * dt;
-
       // Polar boundary inelastic clamp
       if (this.state.currentPolar <= this.POLAR_MIN) {
         this.state.currentPolar = this.POLAR_MIN;
         this.state.angularVelocityY = 0;
-      } else if (this.state.currentPolar >= this.POLAR_MAX) {
-        this.state.currentPolar = this.POLAR_MAX;
+      } else if (this.state.currentPolar >= this.polarLimit && this.state.angularVelocityY > 0) {
+        this.state.currentPolar = this.polarLimit;
         this.state.angularVelocityY = 0;
       }
 
       // Smooth polar relaxation towards target when idle
-      if (Math.abs(this.state.angularVelocityY) === 0) {
+      if (!this.manualOrbit && this.state.angularVelocityY === 0) {
         const alphaPolar = 1.0 - Math.exp(-this.K_POLAR * dt);
         this.state.currentPolar += (this.state.targetPolar - this.state.currentPolar) * alphaPolar;
       }
 
+      if (this.landingBearing !== null && isCloseUp && !this.inspectingDetail) {
+        const diff = this.landingBearing - this.state.azimuth;
+        const shortestArc = Math.atan2(Math.sin(diff), Math.cos(diff));
+        this.state.azimuth += shortestArc * (1 - Math.exp(-this.K_POLAR * dt));
+      }
       // Smooth azimuth relaxation towards unobstructed southeast riverfront panorama in Bird's-Eye mode
-      if (isBirdsEye && Math.abs(this.state.angularVelocityX) === 0) {
+      if (isBirdsEye && !this.manualOrbit && this.state.angularVelocityX === 0) {
         const alphaAz = 1.0 - Math.exp(-this.K_POLAR * dt);
         const azDiff = Math.atan2(Math.sin(0.38 - this.state.azimuth), Math.cos(0.38 - this.state.azimuth));
         this.state.azimuth += azDiff * alphaAz;
@@ -317,15 +326,18 @@ export class World3DCameraController {
     // 5. Dynamic FOV Telephoto Compression
     const alphaFov = 1.0 - Math.exp(-this.K_FOV * dt);
     const fovDiff = this.state.targetFov - camera.fov;
-    if (Math.abs(fovDiff) > 0.005) {
-      camera.fov += fovDiff * alphaFov;
+    const fov = Math.abs(fovDiff) > 0.005 ? camera.fov + fovDiff * alphaFov : this.state.targetFov;
+    this.normalNear ??= camera.near;
+    // Once inside the foliage, the foreground can be much nearer than the
+    // targeted leaf. Preserve the riverfront's normal depth precision outside.
+    const near = this.inspectingDetail && this.state.currentDistance < 2.5
+      ? Math.min(this.normalNear, 0.085) : this.normalNear;
+    if (fov !== camera.fov || near !== camera.near) {
+      camera.fov = fov;
+      camera.near = near;
       camera.updateProjectionMatrix();
-      this.state.currentFov = camera.fov;
-    } else if (camera.fov !== this.state.targetFov) {
-      camera.fov = this.state.targetFov;
-      camera.updateProjectionMatrix();
-      this.state.currentFov = camera.fov;
     }
+    this.state.currentFov = camera.fov;
 
     // 6. Camera Position & LookAt Calculation
     const r = this.state.currentDistance;
@@ -333,7 +345,11 @@ export class World3DCameraController {
     const phi = this.state.azimuth;
 
     const cx = this.state.target.x + r * Math.sin(polar) * Math.sin(phi);
-    let cy = this.state.target.y + r * Math.cos(polar);
+    // At portrait distance swing around chest height without changing the
+    // usual shoulder-level travel view or the ground reference for landmarks.
+    const closeLift = !isCloseUp && !this.inspectingDetail
+      ? this.state.lookAtYOffset * (1 - THREE.MathUtils.smoothstep(r, 2, 6)) : 0;
+    let cy = this.state.target.y + closeLift + r * Math.cos(polar);
     const cz = this.state.target.z + r * Math.sin(polar) * Math.cos(phi);
 
     // Hard ground safety clamp
@@ -378,21 +394,21 @@ function computeGuidedTarget(
 ): GuidedTarget | null {
   if (museumComplete) return null;
   if ((ritualComplete || flags?.rhythm) && inventoryCount >= 4) {
-    return { id: "museum", nameZh: "国家历史博物馆", nameEn: "National History Museum", position: { x: -20, y: 1.0, z: -10 } };
+    return { id: "museum", nameZh: "国家历史博物馆", nameEn: "National History Museum", position: visits["museum"] };
   }
   if (!flags?.jigsaw) {
-    return { id: "badang-stone", nameZh: "巴当巨石遗址", nameEn: "Badang Megalith", position: { x: -6, y: 1.0, z: -8 } };
+    return { id: "badang-stone", nameZh: "巴当巨石遗址", nameEn: "Badang Megalith", position: visits["badang-stone"] };
   }
   if (!flags?.runes) {
-    return { id: "rune-plaque", nameZh: "古文字石碑", nameEn: "Ancient Rune Plaque", position: { x: 9, y: 1.0, z: -8 } };
+    return { id: "rune-plaque", nameZh: "古文字石碑", nameEn: "Ancient Rune Plaque", position: visits["rune-plaque"] };
   }
   if (!flags?.lock) {
-    return { id: "harbor-seal", nameZh: "海门星盘机关", nameEn: "Harbor Astrolabe Gate", position: { x: 18, y: 1.0, z: 3.0 } };
+    return { id: "harbor-seal", nameZh: "海门星盘机关", nameEn: "Harbor Astrolabe Gate", position: visits["harbor-seal"] };
   }
   if (!ritualComplete && !flags?.rhythm) {
-    return { id: "spirit-chime", nameZh: "灵界清音入口", nameEn: "Spirit Realm Gateway", position: { x: -14, y: 1.0, z: 16 } };
+    return { id: "spirit-chime", nameZh: "灵界清音入口", nameEn: "Spirit Realm Gateway", position: visits["spirit-chime"] };
   }
-  return { id: "museum", nameZh: "国家历史博物馆", nameEn: "National History Museum", position: { x: -20, y: 1.0, z: -10 } };
+  return { id: "museum", nameZh: "国家历史博物馆", nameEn: "National History Museum", position: visits["museum"] };
 }
 
 export const World3D: React.FC<World3DProps> = ({
@@ -404,6 +420,7 @@ export const World3D: React.FC<World3DProps> = ({
   inventory = [],
   flags,
   modalOpen = false,
+  coveredByViewer = false,
   muted = false,
   onClose,
   onOpenWorkshop,
@@ -494,6 +511,7 @@ export const World3D: React.FC<World3DProps> = ({
   guidedTargetRef.current = guidedTarget;
 
   // References for the 3D loop
+  const timeOfDayRef = useRef(timeOfDay);
   const envRef = useRef<World3DEnvironment | null>(null);
   const playerRef = useRef<World3DPlayer | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
@@ -535,6 +553,8 @@ export const World3D: React.FC<World3DProps> = ({
   isCloseUpRef.current = isCloseUp;
   const modalOpenRef = useRef(modalOpen);
   modalOpenRef.current = modalOpen;
+  const coveredRef = useRef(coveredByViewer);
+  coveredRef.current = coveredByViewer;
 
   useEffect(() => {
     if (modalOpen) {
@@ -849,24 +869,31 @@ export const World3D: React.FC<World3DProps> = ({
     const scene = new THREE.Scene();
     sceneRef.current = scene;
     scene.background = new THREE.Color(0x131a22);
-    scene.fog = new THREE.FogExp2(0x131a22, 0.0055);
+    scene.fog = new THREE.FogExp2(0x131a22, 0.0037);
 
-    const camera = new THREE.PerspectiveCamera(45, container.clientWidth / container.clientHeight, 0.5, 300);
+    const camera = new THREE.PerspectiveCamera(45, container.clientWidth / container.clientHeight, 0.5, 640);
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: typeof navigator === "undefined" || !navigator.webdriver,
-      powerPreference: "high-performance"
+      powerPreference: "high-performance",
+      preserveDrawingBuffer: typeof navigator !== "undefined" && Boolean(navigator.webdriver)
     });
     rendererRef.current = renderer;
     const isSoftwareWebGL = isSoftwareWebGLRenderer(renderer);
     renderer.setSize(container.clientWidth, container.clientHeight);
     renderer.setPixelRatio(isSoftwareWebGL ? 1 : Math.min(window.devicePixelRatio, 2));
     renderer.shadowMap.enabled = !isSoftwareWebGL;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.25;
+    const normalExposure = 1.08;
+    renderer.toneMappingExposure = normalExposure;
+    // A little cool indirect light keeps detail in backlit leaves. Ambient
+    // contributions share one shader uniform and do not brighten the sky.
+    const nightBounce = new THREE.AmbientLight(0x9aafc6, 0);
+    scene.add(nightBounce);
+    let nightAdaptation = 0;
 
     // Pre-bake PMREM IBL environment maps for Dawn, Dusk & Night on hardware GPUs (zero frame allocations)
     if (!isSoftwareWebGL) {
@@ -894,8 +921,9 @@ export const World3D: React.FC<World3DProps> = ({
       museumComplete
     );
     scene.add(env.root);
+    env.captureRiverbanks(renderer, scene);
 
-    const player = new World3DPlayer();
+    const player = new World3DPlayer(env.walkableMeshes);
     playerRef.current = player;
     scene.add(player.root);
 
@@ -923,22 +951,118 @@ export const World3D: React.FC<World3DProps> = ({
     };
     window.addEventListener("resize", handleResize);
 
-    // Mouse / Touch Orbit Controls
-    const onMouseDown = (e: MouseEvent) => {
-      camController.handleMouseDown(e);
+    // Resolve the point under the cursor once per inward zoom gesture. Walking
+    // away, switching to the overview or zooming back out releases the point.
+    const detailSubjects: THREE.Object3D[] = [];
+    for (const root of [env.root, player.root]) {
+      root.traverse(node => {
+        if (node.userData.canopyDetail || node.userData.garmentDetail) detailSubjects.push(node);
+      });
+    }
+    const detailRay = new THREE.Raycaster();
+    const detailNDC = new THREE.Vector2();
+    const detailUV = new THREE.Vector2();
+    const alphaMasks = new WeakMap<HTMLCanvasElement, ImageData>();
+    // Picking must see through the same leaf cutouts and hidden LODs as the camera.
+    const isVisibleHit = (hit: THREE.Intersection) => {
+      const mesh = hit.object;
+      if (!(mesh instanceof THREE.Mesh)) return false;
+      for (let node: THREE.Object3D | null = mesh; node; node = node.parent) {
+        if (!node.visible) return false;
+      }
+      const mat = Array.isArray(mesh.material) ? mesh.material[hit.face?.materialIndex ?? 0] : mesh.material;
+      if (!mat?.visible || (mat.transparent && mat.opacity < 0.75)) return false;
+      const source = mat.map?.image;
+      if (!hit.uv || !mat.alphaTest || !(source instanceof HTMLCanvasElement)) return true;
+      let mask = alphaMasks.get(source);
+      if (!mask) {
+        const ctx = source.getContext("2d");
+        if (!ctx) return true;
+        mask = ctx.getImageData(0, 0, source.width, source.height);
+        alphaMasks.set(source, mask);
+      }
+      mat.map.transformUv(detailUV.copy(hit.uv));
+      const col = THREE.MathUtils.clamp(Math.floor(detailUV.x * mask.width), 0, mask.width - 1);
+      const row = THREE.MathUtils.clamp(Math.floor(detailUV.y * mask.height), 0, mask.height - 1);
+      return mask.data[(row * mask.width + col) * 4 + 3] >= mat.alphaTest * 255;
+    };
+    let lastZoomTime = -Infinity;
+    const zoomAt = (delta: number, x: number, y: number) => {
+      const now = performance.now();
+      if (delta < 0 && !camController.inspectingDetail && !isBirdsEyeRef.current && now - lastZoomTime > 160) {
+        const bounds = canvas.getBoundingClientRect();
+        detailNDC.set(2 * (x - bounds.left) / bounds.width - 1, 1 - 2 * (y - bounds.top) / bounds.height);
+        detailRay.setFromCamera(detailNDC, camera);
+        detailRay.far = 18;
+        const hit = detailRay.intersectObjects(detailSubjects, true).find(isVisibleHit);
+        if (hit && hit.point.distanceToSquared(player.position) < 14 * 14) {
+          detailRay.far = hit.distance - 0.06;
+          if (!detailRay.intersectObject(env.root, true).some(isVisibleHit)) {
+            camController.focusDetail(hit.point, camera.position, player.position);
+          }
+        }
+      }
+      lastZoomTime = now;
+      camController.handleWheel(delta);
     };
 
-    const onMouseMove = (e: MouseEvent) => {
-      camController.handleMouseMove(e);
+    // Keep one gesture owner through release, including a pinch that lifts one finger.
+    const pointers = new Map<number, PointerEvent>();
+    let pinchDistance = 0;
+    let suppressClick = false;
+    const distanceBetweenPointers = () => {
+      const events = pointers.values();
+      const first = events.next().value!;
+      const second = events.next().value!;
+      return Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY);
     };
-
-    const onMouseUp = () => {
-      camController.handleMouseUp();
+    const onPointerDown = (e: PointerEvent) => {
+      if (modalOpenRef.current || (e.button !== 0 && e.button !== 2)) return;
+      pointers.set(e.pointerId, e);
+      if (e.isTrusted) canvas.setPointerCapture(e.pointerId);
+      if (pointers.size === 1) {
+        suppressClick = e.button !== 0;
+        camController.handleMouseDown(e);
+      } else {
+        suppressClick = true;
+        camController.handleMouseUp(e.timeStamp, true);
+        pinchDistance = distanceBetweenPointers();
+      }
     };
-
+    const onPointerMove = (e: PointerEvent) => {
+      if (!pointers.has(e.pointerId)) return;
+      pointers.set(e.pointerId, e);
+      if (pointers.size >= 2) {
+        const distance = distanceBetweenPointers();
+        const pair = pointers.values();
+        const a = pair.next().value!, b = pair.next().value!;
+        zoomAt((pinchDistance - distance) * 2.5, (a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2);
+        pinchDistance = distance;
+      } else {
+        camController.handleMouseMove(e);
+        if (camController.didOrbit) suppressClick = true;
+      }
+    };
+    const onPointerEnd = (e: PointerEvent) => {
+      if (!pointers.has(e.pointerId)) return;
+      const cancelled = e.type !== "pointerup";
+      // Some browsers coalesce the last movement into the release.
+      if (!cancelled && pointers.size === 1) onPointerMove(e);
+      if (cancelled) suppressClick = true;
+      pointers.delete(e.pointerId);
+      camController.handleMouseUp(e.timeStamp, cancelled);
+      if (pointers.size === 1) camController.handleMouseDown(pointers.values().next().value!);
+      else if (pointers.size > 1) pinchDistance = distanceBetweenPointers();
+    };
+    const onBlur = () => {
+      pointers.clear();
+      suppressClick = true;
+      camController.handleMouseUp(performance.now(), true);
+    };
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      camController.handleWheel(e.deltaY);
+      const pixels = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * canvas.clientHeight : e.deltaY;
+      zoomAt(pixels, e.clientX, e.clientY);
     };
 
     // Click to move raycasting
@@ -946,7 +1070,7 @@ export const World3D: React.FC<World3DProps> = ({
     const mouseNDC = new THREE.Vector2();
 
     const onPointerClick = (e: MouseEvent) => {
-      if (camController.state.isDragging) return;
+      if (modalOpenRef.current || suppressClick || pointers.size || e.button !== 0) return;
       const rect = canvas.getBoundingClientRect();
       mouseNDC.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       mouseNDC.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -962,30 +1086,14 @@ export const World3D: React.FC<World3DProps> = ({
       }
     };
 
-    const onTouchStart = (e: TouchEvent) => {
-      if (modalOpenRef.current) return;
-      camController.handleTouchStart(e);
-    };
-
-    const onTouchMove = (e: TouchEvent) => {
-      if (modalOpenRef.current) return;
-      if (e.cancelable) e.preventDefault();
-      camController.handleTouchMove(e);
-    };
-
-    const onTouchEnd = (e: TouchEvent) => {
-      camController.handleTouchEnd(e);
-    };
-
-    canvas.addEventListener("mousedown", onMouseDown);
-    window.addEventListener("mousemove", onMouseMove);
-    window.addEventListener("mouseup", onMouseUp);
+    canvas.addEventListener("pointerdown", onPointerDown);
+    canvas.addEventListener("pointermove", onPointerMove);
+    canvas.addEventListener("pointerup", onPointerEnd);
+    canvas.addEventListener("pointercancel", onPointerEnd);
+    canvas.addEventListener("lostpointercapture", onPointerEnd);
+    window.addEventListener("blur", onBlur);
     canvas.addEventListener("wheel", onWheel, { passive: false });
     canvas.addEventListener("click", onPointerClick);
-    canvas.addEventListener("touchstart", onTouchStart, { passive: true });
-    canvas.addEventListener("touchmove", onTouchMove, { passive: false });
-    canvas.addEventListener("touchend", onTouchEnd);
-    canvas.addEventListener("touchcancel", onTouchEnd);
 
     // Virtual touch controls from GameShell (TouchJoystick & touch-action button)
     const onVirtualMove = (e: Event) => {
@@ -1069,6 +1177,10 @@ export const World3D: React.FC<World3DProps> = ({
     const animate = () => {
       const delta = Math.min(clock.getDelta(), 0.1);
       const time = clock.getElapsedTime();
+      if (coveredRef.current) {
+        animFrameRef.current = requestAnimationFrame(animate);
+        return;
+      }
 
       // Keyboard & virtual touch input vector
       STATIC_INPUT.set(0, 0);
@@ -1117,10 +1229,10 @@ export const World3D: React.FC<World3DProps> = ({
       }
       if (closest?.id !== activeLandmarkRef.current?.id) {
         setActiveLandmark(closest);
-        if (closest?.investigation?.targetDistance) {
-          camController.resetMacroDistance(closest.investigation.targetDistance);
-        } else if (!closest) {
-          camController.resetMacroDistance(5.2);
+        camController.resetMacroDistance(closest?.investigation?.targetDistance);
+        const bearing = closest?.investigation?.lookDirection;
+        if (bearing !== undefined && !camController.state.isDragging) {
+          camController.faceLandmark(bearing);
         }
       }
       if (!closest && investigatingLandmarkRef.current) {
@@ -1152,6 +1264,23 @@ export const World3D: React.FC<World3DProps> = ({
       const targetLandmark = investigatingLandmarkRef.current ?? closest;
       camController.update(delta, player.position, targetLandmark, isBirdsEyeCurrent, camera);
 
+      const inspectingAtNight = timeOfDayRef.current === "night" && !isBirdsEyeCurrent &&
+        (camController.inspectingDetail || shouldCloseUp);
+      if (inspectingAtNight || nightAdaptation > 0) {
+        let desired = 0;
+        if (inspectingAtNight) {
+          const { target, lookAtYOffset } = camController.state;
+          const distance = Math.hypot(camera.position.x - target.x,
+            camera.position.y - target.y - lookAtYOffset, camera.position.z - target.z);
+          desired = 1 - THREE.MathUtils.smoothstep(distance, 1.2, 3.8);
+        }
+        const rate = desired > nightAdaptation ? 1.4 : 2.8;
+        nightAdaptation = THREE.MathUtils.lerp(nightAdaptation, desired, 1 - Math.exp(-rate * delta));
+        if (Math.abs(nightAdaptation - desired) < .001) nightAdaptation = desired;
+        renderer.toneMappingExposure = normalExposure * (1 + .14 * nightAdaptation);
+        nightBounce.intensity = .49 * nightAdaptation;
+      }
+
       // Compass needle sync
       if (compassIconRef.current) {
         const deg = (camController.state.azimuth * 180) / Math.PI;
@@ -1176,7 +1305,8 @@ export const World3D: React.FC<World3DProps> = ({
         waypointArrowRef.current.style.transform = `rotate(${relativeDeg}deg)`;
       }
 
-      if (!isSoftwareWebGL || lastRenderElapsed < 0 || time - lastRenderElapsed >= 0.08) {
+      const cameraInMotion = pointers.size > 0 || Math.abs(camController.state.angularVelocityX) + Math.abs(camController.state.angularVelocityY) > 0.01;
+      if (!isSoftwareWebGL || cameraInMotion || lastRenderElapsed < 0 || time - lastRenderElapsed >= 0.08) {
         lastRenderElapsed = time;
         renderer.render(scene, camera);
       }
@@ -1187,15 +1317,14 @@ export const World3D: React.FC<World3DProps> = ({
 
     return () => {
       window.removeEventListener("resize", handleResize);
-      canvas.removeEventListener("mousedown", onMouseDown);
-      window.removeEventListener("mousemove", onMouseMove);
-      window.removeEventListener("mouseup", onMouseUp);
+      canvas.removeEventListener("pointerdown", onPointerDown);
+      canvas.removeEventListener("pointermove", onPointerMove);
+      canvas.removeEventListener("pointerup", onPointerEnd);
+      canvas.removeEventListener("pointercancel", onPointerEnd);
+      canvas.removeEventListener("lostpointercapture", onPointerEnd);
+      window.removeEventListener("blur", onBlur);
       canvas.removeEventListener("wheel", onWheel);
       canvas.removeEventListener("click", onPointerClick);
-      canvas.removeEventListener("touchstart", onTouchStart);
-      canvas.removeEventListener("touchmove", onTouchMove);
-      canvas.removeEventListener("touchend", onTouchEnd);
-      canvas.removeEventListener("touchcancel", onTouchEnd);
       window.removeEventListener("lcw:virtual-move", onVirtualMove);
       window.removeEventListener("lcw:virtual-action", onVirtualAction);
       window.removeEventListener("keydown", onKeyDown);
@@ -1212,12 +1341,16 @@ export const World3D: React.FC<World3DProps> = ({
         envMapsRef.current.night.dispose();
         envMapsRef.current = null;
       }
+      // A remount can reuse the canvas and its texture unpack flags.
+      renderer.resetState();
       renderer.dispose();
+      if (!canvas.isConnected) renderer.forceContextLoss();
     };
   }, []);
 
   // Lighting switcher effect
   useEffect(() => {
+    timeOfDayRef.current = timeOfDay;
     if (envRef.current) {
       envRef.current.setupLighting(timeOfDay);
     }
@@ -1531,7 +1664,7 @@ export const World3D: React.FC<World3DProps> = ({
         </div>
 
         <div className="world-3d-guide-pill">
-          <span>{locale === "zh" ? "💡 [W/A/S/D] 移动 · [鼠标左键拖拽] 环视 · [滚轮] 缩放 · [点击地面] 导航寻路" : "💡 [W/A/S/D] Walk · [Mouse Drag] Orbit · [Wheel] Zoom · [Click Ground] Navigate"}</span>
+          <span>{locale === "zh" ? "WASD 移动 · 拖动环视 · 对准树冠或人物滚轮放大，触屏双指张开 · 点地面前往" : "WASD to walk · Drag to orbit · Scroll in or spread two fingers over a tree or person · Click the ground to walk"}</span>
         </div>
       </div>
     </div>

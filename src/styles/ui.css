@@ -1528,7 +1528,12 @@ a:focus-visible,
   color: var(--paper);
   box-shadow: 0 12px 26px rgba(0, 0, 0, 0.42), var(--edge-light);
   pointer-events: auto;
+  touch-action: manipulation;
   cursor: pointer;
+}
+
+.touch-action svg {
+  pointer-events: none;
 }
 
 .rhythm-controls {
@@ -1555,6 +1560,7 @@ a:focus-visible,
   letter-spacing: 0.05em;
   box-shadow: 0 12px 26px rgba(0, 0, 0, 0.42), var(--edge-light);
   pointer-events: auto;
+  touch-action: manipulation;
   cursor: pointer;
 }
 
@@ -1738,7 +1744,7 @@ a:focus-visible,
 }
 
 /* --- mobile portrait: stage becomes the whole app frame --- */
-@media (max-width: 860px) {
+@media (max-width: 860px), (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
   body {
     overflow: hidden;
   }
@@ -2066,7 +2072,7 @@ a:focus-visible,
 }
 
 /* --- mobile landscape: back to a 16:9 cinema frame --- */
-@media (max-width: 860px) and (orientation: landscape) {
+@media (max-width: 860px) and (orientation: landscape), (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
   .stage {
     width: min(100%, calc((100dvh - 12px) * 16 / 9));
     height: auto;
@@ -3627,6 +3633,111 @@ a:focus-visible,
 
   .world-3d-relic-tag {
     display: none;
+  }
+}
+
+/* Leave an uninterrupted view of the sculpture between the touch controls. */
+@media (max-width: 900px) {
+  .world-3d-header {
+    inset: 6px 8px auto;
+    gap: 4px;
+  }
+  .world-3d-brand,
+  .world-3d-guide-pill,
+  .world-3d-compass-box,
+  .world-3d-interact-badge .interact-text small,
+  .world-3d-relic-pill.locked,
+  .world-3d-relic-dock:not(:has(.acquired)) {
+    display: none;
+  }
+  .world-3d-actions,
+  .world-3d-time-selector {
+    gap: 1px;
+    border-radius: 24px;
+    background: rgba(8, 18, 16, 0.88);
+  }
+  .world-3d-time-selector { padding: 0 2px; }
+  .world-3d-header .world-3d-pill-btn,
+  .world-3d-header .world-3d-close-btn {
+    padding: 0;
+    width: 34px;
+    height: 36px;
+    justify-content: center;
+  }
+  .world-3d-header .world-3d-pill-btn span,
+  .world-3d-relic-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .world-3d-objective-bar {
+    top: 48px;
+    width: max-content;
+    max-width: calc(100% - 20px);
+  }
+  .world-3d-interact-badge {
+    bottom: 52px;
+    width: max-content;
+    max-width: calc(100% - 20px);
+    gap: 8px;
+    padding: 5px 8px;
+  }
+  .world-3d-interact-badge strong { font-size: 0.86rem; }
+  .world-3d-footer {
+    inset: auto 8px 6px;
+    justify-content: center;
+  }
+  .world-3d-relic-dock {
+    top: 92px;
+    bottom: auto;
+    left: 6px;
+    flex-direction: column;
+  }
+  .world-3d-relic-pill.acquired { padding: 4px; }
+}
+
+@media (max-width: 640px), (max-height: 520px) {
+  .artifact-3d-overlay { padding: 6px; }
+  .artifact-3d-modal {
+    width: min(980px, 100%);
+    max-height: calc(100dvh - 12px);
+    overflow-y: auto;
+  }
+  .puzzle-workshop-dialog { height: calc(100dvh - 12px); }
+  .puzzle-workshop-dialog .artifact-3d-header { padding: 8px 12px; }
+  .puzzle-workshop-dialog .viewer-3d-canvas-wrap {
+    display: grid;
+    grid-template-rows: minmax(130px, 1fr) auto;
+    min-height: 0;
+    overflow: auto;
+  }
+  .viewer-3d-canvas { touch-action: none; min-height: 0; }
+  .puzzle-workshop-controls {
+    position: static;
+    transform: none;
+    width: 100%;
+    align-self: center;
+    justify-self: center;
+    padding: 5px;
+  }
+  .workshop-control-panel { padding: 8px; gap: 6px; }
+  .workshop-tip-bar { margin: 0; }
+  .puzzle-3d-solved-card { padding: 14px; }
+  .artifact-3d-modal .viewport-wrapper {
+    height: clamp(260px, 48dvh, 380px);
+    flex-shrink: 0;
+  }
+}
+
+@media (max-height: 520px) and (min-width: 600px) {
+  .puzzle-workshop-dialog .viewer-3d-canvas-wrap {
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr) minmax(245px, 34%);
+  }
+  .puzzle-workshop-controls {
+    max-height: 100%;
+    overflow-y: auto;
   }
 }
 

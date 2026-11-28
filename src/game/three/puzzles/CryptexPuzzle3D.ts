@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { getSurfaceFinish } from "../surfaceFinish";
 
 export type CryptexRing = {
   index: number;
@@ -54,6 +55,7 @@ function createBronzeTexture(): { diffuse: THREE.CanvasTexture; bump: THREE.Canv
   }
 
   const diffuse = new THREE.CanvasTexture(canvas);
+  diffuse.colorSpace = THREE.SRGBColorSpace;
 
   const bumpCanvas = document.createElement("canvas");
   bumpCanvas.width = 512;
@@ -102,10 +104,12 @@ function createRuneFaceTexture(rune: string): THREE.CanvasTexture {
   ctx.textBaseline = "middle";
   ctx.fillStyle = "#ffe086";
   ctx.shadowColor = "rgba(255, 170, 20, 0.55)";
-  ctx.shadowBlur = 8;
+  ctx.shadowBlur = 1.5;
   ctx.fillText(rune, 80, 90);
 
-  return new THREE.CanvasTexture(canvas);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
 }
 
 const CIPHER_SOLUTION = ["海", "狮", "门", "月"];
@@ -145,7 +149,7 @@ export function createCryptexWorkshop(onSolved?: () => void): CryptexWorkshopHan
       map: bronzeTex,
       bumpMap: bronzeBump,
       bumpScale: 0.04,
-      color: 0xc29b61,
+      color: 0xd7c6a5,
       roughness: 0.34,
       metalness: 0.72
     })
@@ -153,7 +157,8 @@ export function createCryptexWorkshop(onSolved?: () => void): CryptexWorkshopHan
 
   const goldFiligreeMaterial = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0xf5ca63,
+      map: getSurfaceFinish("brass"),
+      color: 0xd4b475,
       emissive: 0x4a3108,
       emissiveIntensity: 0.25,
       roughness: 0.22,
@@ -187,17 +192,17 @@ export function createCryptexWorkshop(onSolved?: () => void): CryptexWorkshopHan
 
   // 2. Lathe-Turned Stepped Rosewood & Gilt-Bronze Scroll End-Caps with Finials
   const capProfile = [
-    new THREE.Vector2(0.001, 0.92),
-    new THREE.Vector2(0.28, 0.88),
-    new THREE.Vector2(0.36, 0.72),
-    new THREE.Vector2(0.26, 0.58),
-    new THREE.Vector2(0.72, 0.50),
-    new THREE.Vector2(1.18, 0.38),
-    new THREE.Vector2(1.48, 0.28),
-    new THREE.Vector2(1.56, 0.14),
-    new THREE.Vector2(1.52, 0.0),
+    new THREE.Vector2(0.95, -0.06),
     new THREE.Vector2(1.36, -0.06),
-    new THREE.Vector2(0.95, -0.06)
+    new THREE.Vector2(1.52, 0.0),
+    new THREE.Vector2(1.56, 0.14),
+    new THREE.Vector2(1.48, 0.28),
+    new THREE.Vector2(1.18, 0.38),
+    new THREE.Vector2(0.72, 0.50),
+    new THREE.Vector2(0.26, 0.58),
+    new THREE.Vector2(0.36, 0.72),
+    new THREE.Vector2(0.28, 0.88),
+    new THREE.Vector2(0.001, 0.92)
   ];
   const latheCapGeo = trackGeo(new THREE.LatheGeometry(capProfile, 40));
 
@@ -356,8 +361,8 @@ export function createCryptexWorkshop(onSolved?: () => void): CryptexWorkshopHan
       const facetMat = trackMat(
         new THREE.MeshStandardMaterial({
           map: runeTex,
-          roughness: 0.32,
-          metalness: 0.48
+          roughness: 0.66,
+          metalness: 0.14
         })
       );
 

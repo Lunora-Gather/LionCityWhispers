@@ -1,5 +1,5 @@
-const CACHE_NAME = "lion-city-whispers-v22";
-const RUNTIME_CACHE = "lion-city-whispers-runtime-v22";
+const CACHE_NAME = "lion-city-whispers-v24";
+const RUNTIME_CACHE = "lion-city-whispers-runtime-v24";
 const RUNTIME_CACHE_LIMIT = 80;
 const CACHE_PREFIX = "lion-city-whispers";
 const BASE_PATH = self.location.pathname.replace(/\/sw\.js$/, "");
@@ -17,6 +17,11 @@ const ASSETS = [
   "/assets/images/world-cinematic-v3.webp",
   "/assets/images/museum-gallery.webp",
   "/assets/images/artifact-sheet.webp",
+  "/assets/materials/portrait-adult.webp",
+  "/assets/materials/portrait-curator.webp",
+  "/assets/materials/portrait-elder.webp",
+  "/assets/materials/quay-bark-color.webp",
+  "/assets/materials/quay-bark-normal.webp",
   "/assets/images/curator-lin.webp",
   "/assets/audio/ui-click.wav",
   "/assets/audio/snap.wav",

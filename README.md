@@ -77,21 +77,16 @@ http://127.0.0.1:3019/?pwa=1
 
 ## 质量检查
 
-本地浏览器回归默认使用 WebKit，CI 在 macOS 上使用 WebKit，在 Ubuntu 上使用 Chromium，运行同一套用例。
+日常回归使用后台无窗口的 WebKit。安装浏览器后，运行生产构建和测试：
 
 ```bash
+npm ci
 npx playwright install webkit
-npm run check
-```
-
-完整检查包含 TypeScript、生产构建、Playwright 回归测试、游戏资源审计和依赖安全审计。也可以单独运行：
-
-```bash
-npm run typecheck
 npm run build
-npm run test:ci
-npm run audit:game
+npm run test:webkit
 ```
+
+发布前由 GitHub Actions 的远程 Mac 运行原生 Safari 回归，并在 iPhone 模拟器上检查横屏、竖屏与三维触控。在本机运行原生 Safari 前，先征得使用者当次同意。依赖和资源可分别用 `npm run audit:security` 与 `npm run audit:game` 检查。
 
 ## 项目结构
 

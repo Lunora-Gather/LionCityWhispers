@@ -1,3 +1,4 @@
+import { bridge, groundHeight, quay, stepsWalkEnd, treadHeight, waterSteps } from "../src/game/three/world/riverfrontLayout";
 import { expect, test } from "@playwright/test";
 import * as THREE from "three";
 import { World3DPlayer } from "../src/game/three/world/World3DPlayer";
@@ -122,107 +123,43 @@ test.describe("Challenger 2 Empirical Stress Test: Footstep Generation, Moisture
   /* ========================================================================= */
   /* 2. Proximity & Moisture Sensing: River Margin & Water Steps Boundaries   */
   /* ========================================================================= */
-  test("C2-4. Moisture sensing boundary: water ripple triggers when Py <= 0.45 in river zone, dust puff on dry ground", () => {
+  test("C2-4. Ripples form at the actual wet treads and water level", () => {
     const player = new World3DPlayer();
-
-    let waterRippleCount = 0;
-    let dustPuffCount = 0;
-
-    const origRipple = (player as any).spawnWaterRipple.bind(player);
-    (player as any).spawnWaterRipple = (lx: number, lz: number) => {
-      waterRippleCount++;
-      origRipple(lx, lz);
-    };
-
-    const origDust = (player as any).spawnDustPuff.bind(player);
-    (player as any).spawnDustPuff = (lx: number, lz: number) => {
-      dustPuffCount++;
-      origDust(lx, lz);
-    };
-
-    // (A) River margin test: worldZ in [-1.5, 6.5], worldY <= 0.45
-    // Place outside water steps (X = 10.0, outside [0, 5])
-    player.position.set(10.0, 0.40, 2.0); // Inside river zone, below 0.45
-    (player as any).onFootstep(true);
-    expect(waterRippleCount).toBe(1);
-    expect(dustPuffCount).toBe(0);
-
-    // Exact threshold boundary Py = 0.45
-    player.position.set(10.0, 0.45, 2.0);
+    for (let i = 0; i < waterSteps.count; i++) {
+      const z = waterSteps.start + (i + 0.5) * waterSteps.run;
+      player.position.set(waterSteps.x, treadHeight(i), z);
+      player.root.position.copy(player.position);
+      const rippleIndex = (player as any).nextRippleIndex;
+      (player as any).onFootstep(true);
+      if (treadHeight(i) <= quay.waterY + 0.03) {
+        expect((player as any).nextRippleIndex).toBe((rippleIndex + 1) % 6);
+        const mark = (player as any).ripplePool[rippleIndex] as THREE.Mesh;
+        expect(mark.position.y + player.position.y).toBeCloseTo(quay.waterY + 0.026);
+      } else {
+        expect((player as any).nextRippleIndex).toBe(rippleIndex);
+      }
+    }
+    // Returning from the lowest step leaves a sole impression on the next exposed tread.
+    const dryZ = waterSteps.start + 3.5 * waterSteps.run;
+    player.position.set(waterSteps.x, treadHeight(3), dryZ);
     (player as any).onFootstep(false);
-    expect(waterRippleCount).toBe(2);
-    expect(dustPuffCount).toBe(0);
-
-    // Dry ground just above threshold Py = 0.451
-    player.position.set(10.0, 0.451, 2.0);
-    (player as any).onFootstep(true);
-    expect(waterRippleCount).toBe(2);
-    expect(dustPuffCount).toBe(1); // Dust puff triggered!
-
-    // Elevated dry bridge Py = 1.0, inside river Z range
-    player.position.set(10.0, 1.0, 2.0);
-    (player as any).onFootstep(false);
-    expect(waterRippleCount).toBe(2);
-    expect(dustPuffCount).toBe(2);
-
-    // River margin boundary Z tests at Py = 0.40 (incorporating footZ = +0.08 offset)
-    // worldZ = position.z + 0.08
-    // worldZ = -1.50 (boundary min) -> position.z = -1.58
-    player.position.set(10.0, 0.40, -1.58);
-    (player as any).onFootstep(true);
-    expect(waterRippleCount).toBe(3);
-
-    // worldZ = -1.51 (just outside min) -> position.z = -1.59
-    player.position.set(10.0, 0.40, -1.59);
-    (player as any).onFootstep(false);
-    expect(dustPuffCount).toBe(3);
-
-    // worldZ = 6.50 (boundary max) -> position.z = 6.42
-    player.position.set(10.0, 0.40, 6.42);
-    (player as any).onFootstep(true);
-    expect(waterRippleCount).toBe(4);
-
-    // worldZ = 6.51 (just outside max) -> position.z = 6.43
-    player.position.set(10.0, 0.40, 6.43);
-    (player as any).onFootstep(false);
-    expect(dustPuffCount).toBe(4);
+    player.update(1 / 60, new THREE.Vector2());
+    const mark = (player as any).soleMarks[0];
+    expect(mark.mesh.visible).toBe(true);
+    expect(mark.world.y).toBeCloseTo(treadHeight(3) + 0.014);
+    player.dispose();
   });
 
-  test("C2-5. Moisture sensing: water steps zone triggers ripples regardless of Py height", () => {
+  test("C2-5. The raised bridge and the north promenade stay dry", () => {
     const player = new World3DPlayer();
-
-    let waterRippleCount = 0;
-    let dustPuffCount = 0;
-
-    (player as any).spawnWaterRipple = () => waterRippleCount++;
-    (player as any).spawnDustPuff = () => dustPuffCount++;
-
-    // Water steps: worldX in [0.0, 5.0] and worldZ in [-2.0, 2.0]
-    // Even at Py = 1.0 (dry elevation), wet stepping stones must trigger ripples
-    player.position.set(2.5, 1.0, 0.0);
-    (player as any).onFootstep(true);
-    expect(waterRippleCount).toBe(1);
-    expect(dustPuffCount).toBe(0);
-
-    // Boundary min: left foot footX = -0.20 -> position.x = 0.20 yields worldX = 0.00
-    player.position.set(0.20, 1.0, 0.0);
-    (player as any).onFootstep(true);
-    expect(waterRippleCount).toBe(2);
-
-    // Boundary max: right foot footX = +0.20 -> position.x = 4.80 yields worldX = 5.00
-    player.position.set(4.80, 1.0, 0.0);
-    (player as any).onFootstep(false);
-    expect(waterRippleCount).toBe(3);
-
-    // Just outside max: right foot footX = +0.20 -> position.x = 4.81 yields worldX = 5.01
-    player.position.set(4.81, 1.0, 0.0);
-    (player as any).onFootstep(false);
-    expect(dustPuffCount).toBe(1);
-
-    // Just outside min: left foot footX = -0.20 -> position.x = 0.19 yields worldX = -0.01
-    player.position.set(0.19, 1.0, 0.0);
-    (player as any).onFootstep(true);
-    expect(dustPuffCount).toBe(2);
+    for (const [x,z] of [[bridge.x, 0], [bridge.x, quay.southWater - 3], [waterSteps.x, waterSteps.start - 1]]) {
+      player.position.set(x, groundHeight(x, z), z);
+      const dust = (player as any).nextDustIndex;
+      (player as any).onFootstep(false);
+      expect((player as any).nextRippleIndex).toBe(0);
+      expect((player as any).nextDustIndex).not.toBe(dust);
+    }
+    player.dispose();
   });
 
   /* ========================================================================= */
@@ -287,7 +224,7 @@ test.describe("Challenger 2 Empirical Stress Test: Footstep Generation, Moisture
 
   test("C2-7. Water ripple pool recycling: 100 continuous wet footsteps without pool exhaustion or mesh detachment", () => {
     const player = new World3DPlayer();
-    player.position.set(2.0, 0.40, 2.0); // Shallow river water
+    player.position.set(waterSteps.x, groundHeight(waterSteps.x, stepsWalkEnd), stepsWalkEnd);
 
     const ripplePoolSize = (World3DPlayer as any).RIPPLE_POOL_SIZE; // 6
     expect(ripplePoolSize).toBe(6);
@@ -307,7 +244,7 @@ test.describe("Challenger 2 Empirical Stress Test: Footstep Generation, Moisture
       expect(nextIdx).toBeGreaterThanOrEqual(0);
       expect(nextIdx).toBeLessThan(ripplePoolSize);
 
-      player.update(0.016, new THREE.Vector2(1, 0));
+      player.update(0.016, new THREE.Vector2(0, 0));
     }
 
     // Verify all 6 pool meshes maintain valid transforms, scales, and opacity

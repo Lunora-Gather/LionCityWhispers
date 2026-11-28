@@ -65,75 +65,83 @@ export function getCobblestoneTexture(): THREE.CanvasTexture {
 
   const { canvas, ctx } = createOffscreenCanvas(512, 512);
 
-  // Soft muted sandstone granite base
-  ctx.fillStyle = "#5c5449";
+  // Broken courses of granite. A small tonal range keeps the paving quiet
+  // beneath the much brighter shopfronts, even in a long view across the quay.
+  let seed = 1946;
+  const rand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  ctx.fillStyle = "#8b897c";
   ctx.fillRect(0, 0, 512, 512);
-
-  // Fine mineral grain across base bed
-  for (let i = 0; i < 4800; i++) {
-    const x = Math.random() * 512;
-    const y = Math.random() * 512;
-    const tone = Math.random() > 0.5 ? "rgba(218, 208, 192, 0.08)" : "rgba(42, 37, 30, 0.11)";
-    ctx.fillStyle = tone;
-    ctx.fillRect(x, y, 1.5 + Math.random() * 2.5, 1.5 + Math.random() * 2.5);
-  }
-
-  // Draw tightly laid Straits heritage granite paving slabs
-  const rows = 16;
-  const cols = 16;
-  const rh = 512 / rows;
-  const cw = 512 / cols;
-
-  ctx.strokeStyle = "rgba(48, 42, 34, 0.68)"; // Soft weathered mortar seam
-  ctx.lineWidth = 2;
-
-  for (let r = 0; r < rows; r++) {
-    const offsetX = (r % 2) * (cw / 2);
-    for (let c = -1; c < cols + 1; c++) {
-      const bx = c * cw + offsetX;
-      const by = r * rh;
-      const bw = cw - 2;
-      const bh = rh - 2;
-
-      // Subtle warm granite stone tint variation without harsh checkerboard steps
-      const tint = (Math.random() - 0.5) * 18;
-      const rVal = Math.max(95, Math.min(142, Math.round(118 + tint)));
-      const gVal = Math.max(90, Math.min(136, Math.round(112 + tint * 0.95)));
-      const bVal = Math.max(82, Math.min(126, Math.round(103 + tint * 0.9)));
-
-      ctx.fillStyle = `rgb(${rVal}, ${gVal}, ${bVal})`;
-      ctx.fillRect(bx + 1, by + 1, bw - 2, bh - 2);
-
-      // Gentle internal mineral speckle per paver
-      for (let s = 0; s < 5; s++) {
-        ctx.fillStyle = s % 2 === 0 ? "rgba(235, 226, 210, 0.09)" : "rgba(50, 44, 36, 0.09)";
-        ctx.fillRect(
-          bx + 3 + Math.random() * Math.max(4, bw - 8),
-          by + 3 + Math.random() * Math.max(4, bh - 8),
-          2 + Math.random() * 3,
-          2 + Math.random() * 2
-        );
+  const rows = 9;
+  const rowHeight = 512 / rows;
+  for (let row = 0; row < rows; row++) {
+    const offset = row % 2 ? 33 : -8;
+    const widths = Array.from({length: 7}, () => 53 + rand()*39);
+    const total = widths.reduce((sum,w) => sum+w, 0);
+    let x = offset;
+    for (const w of widths) {
+      const width = w * 512 / total;
+      const shade = Math.round(147 + rand()*12);
+      const chip = 1.4 + rand()*3.3;
+      const y = row*rowHeight;
+      for (const shift of [-512,0,512]) {
+        const left = x + shift + 0.8, right = x + shift + width - 0.8;
+        ctx.beginPath();
+        ctx.moveTo(left+chip,y+1); ctx.lineTo(right-2,y+0.7);
+        ctx.lineTo(right,y+chip); ctx.lineTo(right-0.7,y+rowHeight-2);
+        ctx.lineTo(left+chip*0.6,y+rowHeight-1); ctx.lineTo(left,y+rowHeight-chip);
+        ctx.closePath();
+        const fade = ctx.createLinearGradient(left,y,right,y+rowHeight);
+        fade.addColorStop(0,`rgb(${shade+5},${shade+3},${shade-3})`);
+        fade.addColorStop(1,`rgb(${shade-5},${shade-6},${shade-12})`);
+        ctx.fillStyle = fade; ctx.fill();
+        ctx.strokeStyle = "rgba(75,73,59,0.25)"; ctx.lineWidth=1.1; ctx.stroke();
       }
-
-      // Soft warm top-left chamfer highlight & muted lower shadow
-      ctx.fillStyle = "rgba(255, 246, 232, 0.11)";
-      ctx.fillRect(bx + 2, by + 2, bw - 4, 2);
-      ctx.fillRect(bx + 2, by + 2, 2, bh - 4);
-
-      ctx.fillStyle = "rgba(32, 27, 21, 0.17)";
-      ctx.fillRect(bx + 2, by + bh - 3, bw - 4, 2);
-      ctx.fillRect(bx + bw - 3, by + 2, 2, bh - 4);
-
-      ctx.strokeRect(bx + 1, by + 1, bw - 2, bh - 2);
+      x += width;
     }
   }
-
+  for (let i = 0; i < 13000; i++) {
+    ctx.fillStyle = i % 3 ? "rgba(55,57,51,0.09)" : "rgba(248,242,221,0.19)";
+    const x = rand()*512, y = rand()*512;
+    ctx.fillRect(x,y,0.7+rand()*1.7,0.8+rand()*1.1);
+  }
   const texture = new THREE.CanvasTexture(canvas);
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
-  texture.repeat.set(8, 4);
+  texture.repeat.set(7, 4);
   texture.colorSpace = THREE.SRGBColorSpace;
   textureCache.set("cobble", texture);
+  return texture;
+}
+
+// One square cement tile. The octagonal field leaves four small corner inserts.
+export function getArcadePaverTexture() {
+  const key = "arcade_paver";
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+  const { canvas, ctx } = createOffscreenCanvas(128, 128);
+  ctx.fillStyle = "#939084";
+  ctx.fillRect(0, 0, 128, 128);
+  ctx.fillStyle = "#60746b";
+  ctx.fillRect(1, 1, 126, 126);
+  ctx.fillStyle = "#c8baa1";
+  ctx.beginPath();
+  ctx.moveTo(18, 2);
+  for (const [x, y] of [[110, 2], [126, 18], [126, 110], [110, 126], [18, 126], [2, 110], [2, 18]]) {
+    ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fill();
+  for (let n = 0; n < 1500; n++) {
+    ctx.fillStyle = n % 2 ? "rgba(255,245,219,0.13)" : "rgba(66,58,43,0.10)";
+    ctx.fillRect((n * 71 + Math.floor(n / 17)) % 128, (n * 31 + Math.floor(n / 5)) % 128, 1, 1);
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  textureCache.set(key, texture);
   return texture;
 }
 
@@ -1100,11 +1108,67 @@ export function getColonialStuccoTexture(): THREE.CanvasTexture {
   return texture;
 }
 
+// Keep the waterfront wall and the museum courses independent of each other's UV scale.
+export function repeatMasonry(source: THREE.CanvasTexture, across: number, up: number) {
+  const key = `masonry_${source.uuid}_${across}_${up}`;
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+  const texture = source.clone();
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(across, up);
+  textureCache.set(key, texture);
+  return texture;
+}
+
+export function getGalleryGlassTexture() {
+  const key = "museum_glass";
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+  const { canvas, ctx } = createOffscreenCanvas(128, 256);
+  const reflection = ctx.createLinearGradient(0, 0, 65, 256);
+  reflection.addColorStop(0, "#97a59b");
+  reflection.addColorStop(0.38, "#5b746e");
+  reflection.addColorStop(0.58, "#354a47");
+  reflection.addColorStop(0.60, "#76674d");
+  reflection.addColorStop(1, "#322f27");
+  ctx.fillStyle = reflection;
+  ctx.fillRect(0, 0, 128, 256);
+  // Reflected cornice and the folds of a curtain behind the outer panes.
+  for (const side of [0, 1]) {
+    for (let fold = 0; fold < 4; fold++) {
+      const edge = side ? 128 : 0;
+      const direction = side ? -1 : 1;
+      const width = 31 - fold * 7;
+      ctx.fillStyle = fold % 2 ? "rgba(92,66,51,0.42)" : "rgba(214,182,135,0.38)";
+      ctx.beginPath();
+      ctx.moveTo(edge, 0);
+      ctx.lineTo(edge + direction * width, 0);
+      ctx.lineTo(edge + direction * width * 0.88, 68);
+      ctx.lineTo(edge + direction * width * 0.34, 162);
+      ctx.lineTo(edge + direction * width * 0.57, 256);
+      ctx.lineTo(edge, 256);
+      ctx.fill();
+    }
+  }
+  ctx.strokeStyle = "rgba(209,223,211,0.2)";
+  ctx.lineWidth = 2;
+  for (const y of [48, 54, 148]) {
+    ctx.beginPath();
+    ctx.moveTo(0, y + 8);
+    ctx.lineTo(128, y - 15);
+    ctx.stroke();
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  textureCache.set(key, texture);
+  return texture;
+}
+
 /**
  * 14. Burlap Jute Spice Sack Texture with Vintage Stenciled Cargo Stamp
  */
-export function getSpiceSackTexture(brand = "GUAN HUAT · SPICES"): THREE.CanvasTexture {
-  const cacheKey = `sack_${brand}`;
+export function getSpiceSackTexture(brand = "GUAN HUAT · SPICES", product = "源發號 · 特選肉桂"): THREE.CanvasTexture {
+  const cacheKey = `sack_${brand}_${product}`;
   if (textureCache.has(cacheKey)) return textureCache.get(cacheKey)!;
 
   const { canvas, ctx } = createOffscreenCanvas(256, 256);
@@ -1143,7 +1207,7 @@ export function getSpiceSackTexture(brand = "GUAN HUAT · SPICES"): THREE.Canvas
   if (typeof ctx.fillText === "function") {
     ctx.fillText("NANYANG CARGO", 128, 95);
     ctx.font = "bold 18px 'KaiTi', 'SimSun', serif";
-    ctx.fillText("源發號 · 特選肉桂", 128, 128);
+    ctx.fillText(product, 128, 128);
     ctx.font = "italic 13px 'Georgia', serif";
     ctx.fillText(brand, 128, 155);
   }
@@ -1776,11 +1840,11 @@ export function getMerlionScaleTexture(): THREE.CanvasTexture {
 
       // Deep carved shadow crescent beneath scale rim
       ctx.save();
-      ctx.globalAlpha = 0.78 * fadeTop;
+      ctx.globalAlpha = 0.60 * fadeTop;
       ctx.beginPath();
       ctx.arc(cx, cy + 4, rx, 0.08 * Math.PI, 0.92 * Math.PI);
-      ctx.strokeStyle = "#8c8270";
-      ctx.lineWidth = 4.5;
+      ctx.strokeStyle = "#a09989";
+      ctx.lineWidth = 3.2;
       ctx.stroke();
 
       // Scale body gradient (warm highlight at crest, carved stone shade at base)
@@ -1842,84 +1906,46 @@ export function getBanyanBarkTexture(): THREE.CanvasTexture {
 
   const { canvas, ctx } = createOffscreenCanvas(512, 512);
 
-  // Rich weathered sepia-bark gradient
+  // Fig bark is silver-brown and mottled between shallow longitudinal folds.
   const grad = ctx.createLinearGradient(0, 0, 512, 0);
-  grad.addColorStop(0.0, "#563d28");
-  grad.addColorStop(0.28, "#6a4c32");
-  grad.addColorStop(0.55, "#4d3622");
-  grad.addColorStop(0.82, "#63462e");
-  grad.addColorStop(1.0, "#563d28");
+  grad.addColorStop(0, "#929084");
+  grad.addColorStop(0.31, "#a7a394");
+  grad.addColorStop(0.57, "#97968a");
+  grad.addColorStop(0.83, "#aca896");
+  grad.addColorStop(1, "#929084");
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 512, 512);
-
-  // Longitudinal bark fissures and fibrous ridges
-  for (let i = 0; i < 64; i++) {
-    const baseX = (i / 64) * 512;
-    const isShadow = i % 2 === 0;
-    ctx.strokeStyle = isShadow ? "rgba(28, 18, 10, 0.42)" : "rgba(138, 104, 72, 0.28)";
-    ctx.lineWidth = 1.5 + (i % 3) * 1.1;
-    ctx.beginPath();
-    ctx.moveTo(baseX, 0);
-    for (let y = 16; y <= 512; y += 24) {
-      const wave = Math.sin(y * 0.045 + i * 0.7) * 5 + Math.cos(y * 0.02 - i) * 3;
-      ctx.lineTo(baseX + wave, y);
+  let seed = 91719;
+  const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+  for (let i = 0; i < 110; i++) {
+    const x = random()*512, y = random()*512, length = 25 + 110*random();
+    const phase = random() * 6.28;
+    ctx.strokeStyle = i%3 ? "rgba(62,61,53,0.22)" : "rgba(215,208,181,0.27)";
+    ctx.lineWidth = 0.7 + 2.3*random();
+    ctx.beginPath(); ctx.moveTo(x,y);
+    for (let j=1; j<=11; j++) {
+      const t = j / 11;
+      ctx.lineTo(x+Math.sin(phase+t*3.4)*2.8 + t*t*5.3, y+t*length);
     }
     ctx.stroke();
   }
-
-  // Lenticels & horizontal fig-bark ring scars
-  for (let r = 0; r < 140; r++) {
-    const rx = Math.random() * 512;
-    const ry = Math.random() * 512;
-    ctx.fillStyle = r % 3 === 0 ? "rgba(72, 92, 46, 0.20)" : "rgba(26, 17, 10, 0.25)";
-    ctx.fillRect(rx, ry, 6 + Math.random() * 14, 2 + Math.random() * 2);
+  for (let i=0;i<3100;i++) {
+    ctx.fillStyle = i%5 ? "rgba(62,63,50,0.16)" : "rgba(218,212,180,0.42)";
+    ctx.fillRect(random()*512, random()*512, 0.7+3.8*random(), 0.45+1.75*random());
+  }
+  for (let i=0; i<28; i++) {
+    const x = random()*512, y = random()*512, r=3+15*random();
+    for (let j=0;j<34;j++) {
+      const a=random()*Math.PI*2, d=Math.sqrt(random())*r;
+      ctx.fillStyle = j%3 ? "rgba(192,194,167,0.36)" : "rgba(108,120,87,0.40)";
+      ctx.fillRect(x+Math.cos(a)*d,y+Math.sin(a)*d*0.76,1.3+3*random(),1+2*random());
+    }
   }
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
   texture.repeat.set(3, 2);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  textureCache.set(cacheKey, texture);
-  return texture;
-}
-
-/**
- * 25. Dappled Tropical Banyan Canopy Leaf Texture (南洋细叶榕枝叶繁茂斑驳肌理)
- */
-export function getBanyanLeafTexture(): THREE.CanvasTexture {
-  const cacheKey = "banyan_leaf";
-  if (textureCache.has(cacheKey)) return textureCache.get(cacheKey)!;
-
-  const { canvas, ctx } = createOffscreenCanvas(512, 512);
-
-  // Deep forest foliage base
-  ctx.fillStyle = "#2b5e34";
-  ctx.fillRect(0, 0, 512, 512);
-
-  // Layered multi-tone leaf clusters breaking up uniform poly surfaces
-  const tones = ["#1a3e20", "#24542c", "#326c3b", "#45844b", "#589957"];
-  for (let i = 0; i < 650; i++) {
-    const lx = Math.random() * 512;
-    const ly = Math.random() * 512;
-    const lr = 7 + Math.random() * 13;
-    ctx.fillStyle = tones[i % tones.length];
-    ctx.beginPath();
-    ctx.arc(lx, ly, lr, 0, Math.PI * 2);
-    ctx.fill();
-
-    if (i % 4 === 0) {
-      ctx.fillStyle = "rgba(182, 224, 138, 0.22)";
-      ctx.beginPath();
-      ctx.arc(lx - lr * 0.2, ly - lr * 0.25, lr * 0.45, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.RepeatWrapping;
-  texture.repeat.set(3, 3);
   texture.colorSpace = THREE.SRGBColorSpace;
   textureCache.set(cacheKey, texture);
   return texture;
@@ -1986,12 +2012,16 @@ export function getEquirectEnvTexture(preset: "dawn" | "dusk" | "night" | "studi
   ctx.fillRect(0, 0, 512, 256);
 
   if (preset === "studio") {
-    // Secondary cool jade-cyan fill softbox opposite key light for crisp museum rim reflections
-    const fillLobe = ctx.createRadialGradient(110, 110, 4, 110, 110, 96);
-    fillLobe.addColorStop(0.0, "rgba(88, 224, 200, 0.55)");
-    fillLobe.addColorStop(1.0, "rgba(0, 0, 0, 0)");
-    ctx.fillStyle = fillLobe;
-    ctx.fillRect(0, 0, 512, 256);
+    // Long rectangular reflections describe a turned rim as it rotates. Leave
+    // a dark sector between the cards to give polished metal a readable edge.
+    ctx.fillStyle = "#fff0d0";
+    ctx.fillRect(295, 41, 60, 90);
+    ctx.fillStyle = "#a9c8ca";
+    ctx.fillRect(76, 68, 13, 93);
+    ctx.fillStyle = "#e2c291";
+    ctx.fillRect(421, 94, 30, 42);
+    ctx.fillStyle = "#152222";
+    ctx.fillRect(368, 69, 31, 101);
   }
 
   const texture = new THREE.CanvasTexture(canvas);
@@ -2008,7 +2038,8 @@ export function getSkyDomeTexture(preset: "dawn" | "dusk" | "night"): THREE.Canv
   const cacheKey = `sky_dome_${preset}`;
   if (textureCache.has(cacheKey)) return textureCache.get(cacheKey)!;
 
-  const { canvas, ctx } = createOffscreenCanvas(512, 256);
+  const { canvas, ctx } = createOffscreenCanvas(1024, 512);
+  ctx.scale(2, 2);
   const grad = ctx.createLinearGradient(0, 0, 0, 256);
 
   if (preset === "dawn") {
@@ -2019,12 +2050,13 @@ export function getSkyDomeTexture(preset: "dawn" | "dusk" | "night"): THREE.Canv
     grad.addColorStop(0.68, "#29343b");
     grad.addColorStop(1.0, "#141a20");
   } else if (preset === "dusk") {
-    grad.addColorStop(0.0, "#0e1526");
-    grad.addColorStop(0.28, "#1e243d");
-    grad.addColorStop(0.45, "#593545");
-    grad.addColorStop(0.53, "#be6f4c");
-    grad.addColorStop(0.62, "#2a2b36");
-    grad.addColorStop(1.0, "#11141c");
+    grad.addColorStop(0.0, "#283c56");
+    grad.addColorStop(0.29, "#576984");
+    grad.addColorStop(0.45, "#b9a59f");
+    grad.addColorStop(0.50, "#d9b696");
+    grad.addColorStop(0.56, "#77868a");
+    grad.addColorStop(0.68, "#424e53");
+    grad.addColorStop(1.0, "#20292d");
   } else {
     grad.addColorStop(0.0, "#040812");
     grad.addColorStop(0.32, "#0a1528");
@@ -2044,11 +2076,30 @@ export function getSkyDomeTexture(preset: "dawn" | "dusk" | "night"): THREE.Canv
       ? "rgba(75, 130, 195, 0.25)"
       : preset === "dawn"
       ? "rgba(255, 224, 175, 0.55)"
-      : "rgba(255, 166, 98, 0.45)"
+      : "rgba(250, 192, 148, 0.20)"
   );
   horizonGlow.addColorStop(1.0, "rgba(0, 0, 0, 0)");
   ctx.fillStyle = horizonGlow;
   ctx.fillRect(0, 0, 512, 256);
+
+  // A low, irregular band of river trees and warehouse ridges beyond the quays.
+  const night = preset === "night";
+  const haze = night ? "rgba(28,42,56,0.6)" : "rgba(78,100,100,0.28)";
+  ctx.fillStyle = haze;
+  ctx.beginPath(); ctx.moveTo(0, 155);
+  for (let x = 0; x <= 512; x++) {
+    const a = x * Math.PI / 256;
+    ctx.lineTo(x, 130 + Math.sin(3*a) + 0.55*Math.cos(11*a) + 0.3*Math.sin(49*a));
+  }
+  ctx.lineTo(512,155); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = night ? "#182a38" : "rgba(72,89,88,0.38)";
+  ctx.beginPath(); ctx.moveTo(0,148);
+  for (let k = 0; k < 99; k++) {
+    const x = k*5.2, eave = 132 + 0.8*Math.cos(k * 0.36);
+    const ridge = eave - 0.7 - 0.5*Math.sin(k * 2.3);
+    ctx.lineTo(x,eave); ctx.lineTo(x+1.5,ridge); ctx.lineTo(x+4,ridge); ctx.lineTo(x+5.2,eave);
+  }
+  ctx.lineTo(512,148); ctx.closePath(); ctx.fill();
 
   // Faint stars in upper zenith hemisphere for dusk & night
   if (preset !== "dawn") {
@@ -2095,13 +2146,21 @@ export function getMuseumBackdropTexture(uvMode = false): THREE.CanvasTexture {
 }
 
 /**
- * Detect CPU software WebGL rasterizers (e.g., SwiftShader / llvmpipe in headless Linux VMs)
+ * Detect CPU software WebGL rasterizers (e.g., SwiftShader / llvmpipe in headless Linux VMs,
+ * or automated iOS Simulator WebKit where WebGL masks the software renderer as "Apple GPU")
  * so heavy GPU-only passes (2048x2048 PCFSoftShadowMap, cubemap PMREM blurs, 16+ point lights)
  * do not stall main-thread event processing when no hardware GPU is present.
  * Returns false on all real desktop/mobile hardware GPUs.
  */
 export function isSoftwareWebGLRenderer(renderer: THREE.WebGLRenderer): boolean {
   try {
+    if (
+      typeof navigator !== "undefined" &&
+      Boolean(navigator.webdriver) &&
+      /iPhone|iPad|iPod/i.test(navigator.userAgent)
+    ) {
+      return true;
+    }
     const gl = renderer.getContext();
     const debugInfo = gl.getExtension("WEBGL_debug_renderer_info");
     const rendererName = String(

@@ -1,4 +1,6 @@
+import { bridge, portalHalfSpacing, quay, riverCenterZ, stepsEnd, waterSteps } from "./riverfrontLayout";
 import * as THREE from "three";
+import { lighterBerths, lighterWakeOrigin } from "./lighterBerths";
 
 /**
  * World3DHydrodynamics.ts
@@ -59,13 +61,13 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 
 export class HydrodynamicRiverSystem {
   // Undisturbed surface height & physical constants
-  public readonly baseElevation: number = 0.20;
-  public readonly waterDepth: number = 0.65;
+  public readonly baseElevation: number = quay.waterY;
+  public readonly waterDepth: number = quay.waterY - quay.bedY;
   public readonly gravity: number = 9.81;
 
   // Channel boundaries
-  public readonly channelCenterZ: number = 2.50;
-  public readonly channelHalfWidth: number = 4.0;
+  public readonly channelCenterZ: number = riverCenterZ;
+  public readonly channelHalfWidth: number = bridge.span / 2;
   public readonly fairwayVelocity: number = 1.20;
   public readonly wallSlipVelocity: number = 0.18;
   public readonly boundaryLayerExponent: number = 2.5;
@@ -83,17 +85,16 @@ export class HydrodynamicRiverSystem {
   }> = [];
 
   // Pier obstacles (Cavenagh Bridge granite piers)
-  private piers: PierObstacle[] = [
-    { x: 0.0, z: 0.6, radius: 0.75 },
-    { x: 0.0, z: 4.4, radius: 0.75 }
-  ];
+  private piers: PierObstacle[] = [-1, 1].flatMap(side =>
+    [quay.northWater + 0.75, quay.southWater - 0.75].map(z => ({
+      x: bridge.x + side * portalHalfSpacing, z, radius: 0.76
+    }))
+  );
 
-  // Bumboat wake sources (anchored/cruising sampan boats)
-  private vessels: VesselWakeSource[] = [
-    { x: -14.0, z: 2.2, yaw: 0.20, length: 4.8, width: 1.6, speed: 0.0 },
-    { x: -6.0, z: 3.5, yaw: -0.15, length: 4.8, width: 1.6, speed: 0.0 },
-    { x: 12.0, z: 2.4, yaw: 0.10, length: 4.8, width: 1.6, speed: 0.0 }
-  ];
+  // Water passes each moored hull towards +X. Ripples leave its downstream end.
+  private vessels: VesselWakeSource[] = lighterBerths.map(berth => ({
+    ...lighterWakeOrigin(berth), yaw: berth.yaw, length: berth.length, width: berth.beam, speed: 0
+  }));
 
   // Static pre-allocated scratch objects to guarantee ZERO heap allocations
   private scratchColor = new THREE.Color();
@@ -108,7 +109,7 @@ export class HydrodynamicRiverSystem {
     normalZ: 0,
     foam: 0,
     currentVx: 0,
-    depth: 0.65
+    depth: this.waterDepth
   };
 
   // Current simulation time
@@ -187,12 +188,7 @@ export class HydrodynamicRiverSystem {
   }
 
   public getShearVelocity(z: number): number {
-    let eta = 0.0;
-    if (z <= this.channelCenterZ) {
-      eta = Math.min(1.0, (this.channelCenterZ - z) / (this.channelCenterZ - (-1.2)));
-    } else {
-      eta = Math.min(1.0, (z - this.channelCenterZ) / (6.8 - this.channelCenterZ));
-    }
+    const eta = Math.min(1, Math.abs(this.channelCenterZ - z) / this.channelHalfWidth);
     const profile = 1.0 - Math.pow(eta, this.boundaryLayerExponent);
     return this.wallSlipVelocity + (this.fairwayVelocity - this.wallSlipVelocity) * profile;
   }
@@ -202,18 +198,14 @@ export class HydrodynamicRiverSystem {
    * Smoothly attenuates wave displacement to 0 at stone retaining walls and water steps.
    */
   public getShorelineDamping(x: number, z: number): number {
-    const dNorth = z - (-1.2);
-    const dSouth = 6.8 - z;
-    const dWest = x - (-35.0);
-    const dEast = 27.0 - x;
+    return smoothstep(0, 0.85, this.distanceToShore(x, z));
+  }
 
-    let dSteps = 999.0;
-    if (x >= 1.0 && x <= 3.8 && z < 0.2) {
-      dSteps = z - (-0.6);
-    }
-
-    const dMin = Math.max(0.0, Math.min(dNorth, dSouth, dWest, dEast, dSteps));
-    return smoothstep(0.0, 0.85, dMin);
+  private distanceToShore(x: number, z: number) {
+    const steps = Math.hypot(Math.max(0, Math.abs(x - waterSteps.x) - waterSteps.width / 2),
+      Math.max(0, z - stepsEnd));
+    return Math.max(0, Math.min(z - quay.northWater, quay.southWater - z,
+      quay.width / 2 - Math.abs(x - quay.centerX), steps));
   }
 
   /**
@@ -269,7 +261,7 @@ export class HydrodynamicRiverSystem {
       if (dx <= 0.0 || dx > 18.0) continue;
 
       const dzRel = z - vessel.z;
-      const halfHull = 0.8;
+      const halfHull = vessel.width * 0.5;
       const wedgeHalfWidth = dx * tanKelvin + halfHull;
 
       if (Math.abs(dzRel) <= wedgeHalfWidth + 0.6) {
@@ -316,15 +308,7 @@ export class HydrodynamicRiverSystem {
     }
 
     // 2. Shoreline lapping foam
-    const dNorth = z - (-1.2);
-    const dSouth = 6.8 - z;
-    const dWest = x - (-35.0);
-    const dEast = 27.0 - x;
-    let dSteps = 999.0;
-    if (x >= 1.0 && x <= 3.8 && z < 0.2) {
-      dSteps = z - (-0.6);
-    }
-    const dShore = Math.max(0.0, Math.min(dNorth, dSouth, dWest, dEast, dSteps));
+    const dShore = this.distanceToShore(x, z);
     let foamShore = 0.0;
     if (dShore < 0.55) {
       const washOsc = 0.60 + 0.40 * Math.sin(3.5 * x + 4.2 * time);
@@ -380,7 +364,7 @@ export class HydrodynamicRiverSystem {
    */
   public computeDepthColor(depth: number, outColor?: THREE.Color): THREE.Color {
     const target = outColor || new THREE.Color();
-    const clampedDepth = Math.max(0.10, Math.min(0.75, depth));
+    const clampedDepth = Math.max(0.10, Math.min(this.waterDepth + 0.15, depth));
     // Beer-Lambert transmittance: T(d) = exp(-sigma * d)
     const transmittance = Math.exp(-2.2 * clampedDepth);
 
@@ -495,7 +479,7 @@ export class HydrodynamicRiverSystem {
     outSample.normalZ = this.scratchNormal.z;
     outSample.foam = this.computeFoam(x0, z0, time);
     outSample.currentVx = this.getShearVelocity(z0);
-    outSample.depth = outSample.y - (-0.45);
+    outSample.depth = outSample.y - quay.bedY;
   }
 
   /**

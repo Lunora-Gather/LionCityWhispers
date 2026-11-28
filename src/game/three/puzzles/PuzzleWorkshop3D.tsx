@@ -14,6 +14,7 @@ interface PuzzleWorkshop3DProps {
   locale: "zh" | "en";
   easyMode?: boolean;
   onClose: () => void;
+  onOpen2D: () => void;
   onSolve: (puzzleType: Puzzle3DType) => void;
 }
 
@@ -22,10 +23,13 @@ export function PuzzleWorkshop3D({
   locale,
   easyMode = true,
   onClose,
+  onOpen2D,
   onSolve
 }: PuzzleWorkshop3DProps) {
   const isZh = locale === "zh";
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  const [graphicsUnavailable, setGraphicsUnavailable] = useState(false);
 
   // Puzzle workshop instances
   const megalithRef = useRef<MegalithWorkshopHandle | null>(null);
@@ -105,21 +109,29 @@ export function PuzzleWorkshop3D({
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    const renderer = new THREE.WebGLRenderer({
-      canvas,
-      antialias: true,
-      alpha: true,
-      powerPreference: "high-performance"
-    });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        canvas,
+        antialias: true,
+        alpha: true,
+        powerPreference: "high-performance",
+        preserveDrawingBuffer: typeof navigator !== "undefined" && Boolean(navigator.webdriver)
+      });
+    } catch {
+      setGraphicsUnavailable(true);
+      return;
+    }
+    const lost = () => setGraphicsUnavailable(true);
+    canvas.addEventListener("webglcontextlost", lost);
     const isSoftwareWebGL = isSoftwareWebGLRenderer(renderer);
-    const initWidth = Math.max(canvas.parentElement?.clientWidth || canvas.clientWidth || 840, 320);
-    const initHeight = Math.max(canvas.parentElement?.clientHeight || canvas.clientHeight || 420, 260);
+    const initWidth = Math.max(1, canvas.clientWidth);
+    const initHeight = Math.max(1, canvas.clientHeight);
     renderer.setPixelRatio(isSoftwareWebGL ? 1 : Math.min(window.devicePixelRatio, 2));
-    renderer.setSize(initWidth, initHeight, false);
     renderer.shadowMap.enabled = !isSoftwareWebGL;
     renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.15;
+    renderer.toneMappingExposure = 1.02;
 
     const scene = new THREE.Scene();
     scene.background = getMuseumBackdropTexture(false);
@@ -143,18 +155,18 @@ export function PuzzleWorkshop3D({
       camera.position.set(0, 1.85, 7.65);
       camera.lookAt(0, -0.78, 0);
     } else if (puzzleType === "runes") {
-      camera.position.set(0, 1.32, 6.85);
+      camera.position.set(1.10, 1.62, 7.45);
       camera.lookAt(0, -0.58, 0);
     } else {
-      camera.position.set(0, 4.75, 7.35);
+      camera.position.set(1.65, 5.35, 7.85);
       camera.lookAt(0, -1.18, 0);
     }
 
     // Dynamic 4-point + Hemisphere Museum Restorer Lighting
-    const ambientLight = new THREE.AmbientLight(0xfffaf0, 0.65);
+    const ambientLight = new THREE.AmbientLight(0xfffaf0, 0.32);
     scene.add(ambientLight);
 
-    const hemiLight = new THREE.HemisphereLight(0xfff6e5, 0x162725, 0.82);
+    const hemiLight = new THREE.HemisphereLight(0xfff6e5, 0x162725, 0.54);
     scene.add(hemiLight);
 
     const keySpot = new THREE.SpotLight(0xfffaed, 2.8, 24, Math.PI / 3.4, 0.45, 1);
@@ -166,7 +178,7 @@ export function PuzzleWorkshop3D({
     frontLight.position.set(-2.2, 2.4, 6.4);
     scene.add(frontLight);
 
-    const rimLight = new THREE.DirectionalLight(0x3de0c8, 1.35);
+    const rimLight = new THREE.DirectionalLight(0xa7c7c6, 1.10);
     rimLight.position.set(-5.8, 3.2, -4.5);
     scene.add(rimLight);
 
@@ -306,16 +318,19 @@ export function PuzzleWorkshop3D({
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
 
-    // Resize Handler
+    // Keep the entire row of stones or rings reachable even on a tall canvas.
+    const compositionAspect = puzzleType === "jigsaw" ? 1.55 : puzzleType === "runes" ? 1.45 : 1.28;
     const handleResize = () => {
-      if (!canvas) return;
-      const width = Math.max(canvas.parentElement?.clientWidth || canvas.clientWidth || 840, 320);
-      const height = Math.max(canvas.parentElement?.clientHeight || canvas.clientHeight || 420, 260);
+      const width = Math.max(1, canvas.clientWidth);
+      const height = Math.max(1, canvas.clientHeight);
       camera.aspect = width / height;
+      camera.zoom = Math.min(1, camera.aspect / compositionAspect);
       camera.updateProjectionMatrix();
       renderer.setSize(width, height, false);
     };
-    window.addEventListener("resize", handleResize);
+    handleResize();
+    const resizeObserver = new ResizeObserver(handleResize);
+    resizeObserver.observe(canvas);
 
     // Animation Loop
     let animationFrameId: number;
@@ -351,7 +366,7 @@ export function PuzzleWorkshop3D({
 
     return () => {
       cancelAnimationFrame(animationFrameId);
-      window.removeEventListener("resize", handleResize);
+      resizeObserver.disconnect();
       canvas.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
@@ -360,9 +375,11 @@ export function PuzzleWorkshop3D({
       cryptexRef.current?.dispose();
       astrolabeRef.current?.dispose();
       studioEnvRT?.dispose();
+      canvas.removeEventListener("webglcontextlost", lost);
       renderer.dispose();
+      if (!canvas.isConnected) renderer.forceContextLoss();
     };
-  }, [puzzleType]);
+  }, [puzzleType, graphicsUnavailable]);
 
   // Handle Controls for Megalith
   const megalithPieces = ["left", "center", "right"];
@@ -475,6 +492,7 @@ export function PuzzleWorkshop3D({
 
   // Keyboard shortcuts for smooth tactile puzzle solving
   useEffect(() => {
+    if (graphicsUnavailable) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (solved) {
         if (e.key === "Enter" || e.key === " ") {
@@ -535,6 +553,23 @@ export function PuzzleWorkshop3D({
     onSolve(puzzleType);
     onClose();
   };
+
+  if (graphicsUnavailable) {
+    return (
+      <div className="artifact-3d-overlay" role="dialog" aria-modal="true" aria-label={currentInfo.title}>
+        <section className="artifact-3d-modal">
+          <header className="artifact-3d-header">
+            <div className="header-titles">
+              <h2>{currentInfo.title}</h2>
+              <p>{isZh ? "三维画面暂时不可用，可以在二维工坊继续解谜。" : "3D graphics are unavailable. Continue this puzzle in 2D."}</p>
+              <button type="button" onClick={onOpen2D}>{isZh ? "进入二维工坊" : "Continue in 2D"}</button>
+            </div>
+            <button type="button" className="close-3d-btn" onClick={onClose} aria-label={isZh ? "关闭工坊" : "Close workshop"}><X size={18} /></button>
+          </header>
+        </section>
+      </div>
+    );
+  }
 
   return (
     <div className="artifact-3d-overlay" role="dialog" aria-modal="true" aria-label={currentInfo.title}>

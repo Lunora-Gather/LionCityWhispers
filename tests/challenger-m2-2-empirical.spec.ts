@@ -75,7 +75,7 @@ test.describe("Empirical Challenger 2 M2: NPC Interactions, Workshop Triggers & 
     await page.evaluate(() => {
       const lcw = (window as any).__lcwWorld3D;
       if (lcw?.player) {
-        lcw.player.position.set(-15.5, 1.0, -7.0);
+        lcw.player.position.copy(lcw.env.landmarks.find((site: { id: string }) => site.id === "curator").position);
         lcw.player.clearDestination();
       }
     });
@@ -106,7 +106,7 @@ test.describe("Empirical Challenger 2 M2: NPC Interactions, Workshop Triggers & 
     await page.evaluate(() => {
       const lcw = (window as any).__lcwWorld3D;
       if (lcw?.player) {
-        lcw.player.position.set(0.0, 0.8, -2.0);
+        lcw.player.position.copy(lcw.env.landmarks.find((site: { id: string }) => site.id === "boatman").position);
         lcw.player.clearDestination();
       }
     });
@@ -130,7 +130,7 @@ test.describe("Empirical Challenger 2 M2: NPC Interactions, Workshop Triggers & 
     await page.evaluate(() => {
       const lcw = (window as any).__lcwWorld3D;
       if (lcw?.player) {
-        lcw.player.position.set(0.0, 1.0, 8.0);
+        lcw.player.position.set(-36, 1, -13);
         lcw.player.clearDestination();
       }
     });
@@ -152,11 +152,11 @@ test.describe("Empirical Challenger 2 M2: NPC Interactions, Workshop Triggers & 
     const interactBadge = worldContainer.locator(".world-3d-interact-badge");
     const workshop = page.locator(".artifact-3d-overlay");
 
-    // Landmark 1: Badang Megalith at (-6, 1.0, -8)
+    // Landmark 1: Badang Megalith from its public approach
     await page.evaluate(() => {
       const lcw = (window as any).__lcwWorld3D;
       if (lcw?.player) {
-        lcw.player.position.set(-6, 1.0, -7.5);
+        lcw.player.position.copy(lcw.env.landmarks.find((site: { id: string }) => site.id === "badang-stone").position);
         lcw.player.clearDestination();
       }
     });
@@ -169,11 +169,11 @@ test.describe("Empirical Challenger 2 M2: NPC Interactions, Workshop Triggers & 
     await workshop.getByRole("button", { name: "关闭工坊" }).click();
     await expect(workshop).not.toBeVisible();
 
-    // Landmark 2: Ancient Rune Plaque at (9, 1.0, -8)
+    // Landmark 2: Ancient Rune Plaque from the plaza
     await page.evaluate(() => {
       const lcw = (window as any).__lcwWorld3D;
       if (lcw?.player) {
-        lcw.player.position.set(9.0, 1.0, -7.5);
+        lcw.player.position.copy(lcw.env.landmarks.find((site: { id: string }) => site.id === "rune-plaque").position);
         lcw.player.clearDestination();
       }
     });
@@ -186,11 +186,11 @@ test.describe("Empirical Challenger 2 M2: NPC Interactions, Workshop Triggers & 
     await workshop.getByRole("button", { name: "关闭工坊" }).click();
     await expect(workshop).not.toBeVisible();
 
-    // Landmark 3: Harbor Gate at (18, 1.0, 3.0)
+    // Landmark 3: Harbor Gate from the dry north-bank approach
     await page.evaluate(() => {
       const lcw = (window as any).__lcwWorld3D;
       if (lcw?.player) {
-        lcw.player.position.set(17.5, 1.0, 3.0);
+        lcw.player.position.copy(lcw.env.landmarks.find((site: { id: string }) => site.id === "harbor-seal").position);
         lcw.player.clearDestination();
       }
     });

@@ -81,7 +81,8 @@ export function startGame(parent: string) {
     render: {
       antialias: true,
       pixelArt: false,
-      powerPreference: "high-performance"
+      powerPreference: "high-performance",
+      preserveDrawingBuffer: typeof navigator !== "undefined" && Boolean(navigator.webdriver)
     }
   };
 

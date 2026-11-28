@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { quay, visits } from "../src/game/three/world/riverfrontLayout";
 import * as THREE from "three";
 import { World3DCameraController } from "../src/game/three/world/World3D";
 
@@ -142,15 +143,80 @@ test.describe("Milestone 3 Empirical Stress Tests: Camera Controller Mathematics
     }
   });
 
+  test("detail zoom keeps the first frame continuous, centers the chosen surface and releases to the previous follow distance", () => {
+    const player = new THREE.Vector3(-3, 1, -15);
+    const leaf = new THREE.Vector3(-5.4, 6, -23);
+    const camera = new THREE.PerspectiveCamera(51, 16 / 10, 0.5, 640);
+    const controller = new World3DCameraController(player);
+    const settle = () => {
+      for (let frame = 0; frame < 200; frame++) controller.update(1 / 60, player, null, false, camera);
+    };
+    controller.handleWheel(-65);
+    settle();
+    const followDistance = controller.state.currentDistance;
+    const startEye = camera.position.clone();
+    const startOrientation = camera.quaternion.clone();
+    controller.focusDetail(leaf, startEye, player);
+    controller.update(0, player, null, false, camera);
+    expect(camera.position.distanceTo(startEye)).toBeLessThan(0.00001);
+    expect(camera.quaternion.angleTo(startOrientation)).toBeLessThan(0.00001);
+
+    for (let tick = 0; tick < 8; tick++) controller.handleWheel(-500);
+    settle();
+    camera.updateMatrixWorld();
+    const projected = leaf.clone().project(camera);
+    expect(controller.inspectingDetail).toBe(true);
+    expect(Math.hypot(projected.x, projected.y)).toBeLessThan(0.001);
+    expect(camera.near).toBeLessThan(0.1);
+    expect(camera.position.distanceTo(leaf)).toBeGreaterThan(camera.near);
+    expect(camera.position.distanceTo(leaf)).toBeLessThan(1.2);
+
+    for (let tick = 0; tick < 12 && controller.inspectingDetail; tick++) controller.handleWheel(250);
+    settle();
+    expect(controller.inspectingDetail).toBe(false);
+    expect(controller.state.currentDistance).toBeCloseTo(followDistance, 5);
+    expect(camera.near).toBe(0.5);
+
+    controller.focusDetail(leaf, camera.position, player);
+    player.x += 1;
+    settle();
+    expect(controller.inspectingDetail).toBe(false);
+    expect(controller.state.target.distanceTo(player)).toBeLessThan(0.001);
+    controller.focusDetail(leaf, camera.position, player);
+    controller.update(1 / 60, player, null, true, camera);
+    expect(controller.inspectingDetail).toBe(false);
+  });
+
+  test("the overview keeps the expanded plinth and museum dome in frame at common aspect ratios", () => {
+    const player = new THREE.Vector3(-12, 1, -3.6);
+    const corners = [new THREE.Vector3(-22.5, 18, -19), new THREE.Vector3(6.2, 10, quay.marketZ - 3.1)];
+    for (const x of [quay.centerX - quay.width / 2 - 3, quay.centerX + quay.width / 2 + 3]) {
+      for (const z of [quay.northEdge - 3, quay.southEdge + 3]) {
+        for (const y of [-6.2, 1]) corners.push(new THREE.Vector3(x, y, z));
+      }
+    }
+    for (const aspect of [16 / 10, 390 / 844, 844 / 390]) {
+      const camera = new THREE.PerspectiveCamera(45, aspect, 0.5, 640);
+      const controller = new World3DCameraController(player);
+      for (let i = 0; i < 240; i++) controller.update(1 / 60, player, null, true, camera);
+      camera.updateMatrixWorld();
+      for (const corner of corners) {
+        const ndc = corner.clone().project(camera);
+        expect(Math.max(Math.abs(ndc.x), Math.abs(ndc.y))).toBeLessThan(0.97);
+        expect(Math.abs(ndc.z)).toBeLessThan(1);
+      }
+    }
+  });
+
   /* ========================================================================= */
   /* 3. Framerate Independence: Analytical dt Invariance                        */
   /* ========================================================================= */
   test("3. Framerate independence: exponential damping trajectory is invariant under dt = 0.008s to 0.1s", () => {
-    const dummyCamera = new THREE.PerspectiveCamera(45, 16 / 9, 0.5, 300);
     const startPlayerPos = new THREE.Vector3(0, 0, 0);
     const targetPlayerPos = new THREE.Vector3(12, 1.5, -8);
 
     const runSimulation = (stepDt: number, totalTime: number) => {
+      const dummyCamera = new THREE.PerspectiveCamera(45, 16 / 9, 0.5, 300);
       const controller = new World3DCameraController(startPlayerPos);
       controller.state.currentDistance = 24.0;
       controller.state.targetDistance = 6.0;
@@ -217,7 +283,7 @@ test.describe("Milestone 3 Empirical Stress Tests: Camera Controller Mathematics
       nameZh: "源发香料行",
       nameEn: "Guan Huat Spice",
       type: "investigation" as const,
-      position: new THREE.Vector3(-6.2, 1.2, 14.0),
+      position: new THREE.Vector3().copy(visits["guan-huat"]),
       radius: 3.2,
       beaconColor: 0x3de0c8,
       investigation: {
@@ -285,6 +351,54 @@ test.describe("Milestone 3 Empirical Stress Tests: Camera Controller Mathematics
   /* ========================================================================= */
   /* 5. In-Browser E2E: Compass Needle Direct DOM Transform & Zero React Render */
   /* ========================================================================= */
+  test("two touch pointers focus the player's coat and release without orbiting or walking", async ({ page }) => {
+    await page.goto("/?mode=3d");
+    await page.waitForFunction(() => (window as any).__lcwWorld3D?.camera.position.y > 1.65);
+    const input = await page.evaluate(() => {
+      const world = (window as any).__lcwWorld3D;
+      const start = world.player.position.clone();
+      const chest = start.clone();
+      chest.y += 1.31;
+      const ndc = chest.clone().project(world.camera);
+      const canvas = document.querySelector<HTMLCanvasElement>(".world-3d-canvas")!;
+      const rect = canvas.getBoundingClientRect();
+      const x = rect.left + (ndc.x + 1) * rect.width / 2;
+      const y = rect.top + (1 - ndc.y) * rect.height / 2;
+      const target = document.elementFromPoint(x, y);
+      if (target !== canvas) throw new Error("The coat must be visible and unobstructed");
+      const send = (type: string, id: number, dx: number) => canvas.dispatchEvent(new PointerEvent(type, {
+        pointerId: id, pointerType: "touch", isPrimary: id === 1, button: 0,
+        buttons: type === "pointerup" ? 0 : 1, clientX: x + dx, clientY: y,
+        bubbles: true, cancelable: true
+      }));
+      send("pointerdown", 1, -8);
+      send("pointerdown", 2, 8);
+      for (let offset = 12; offset <= 80; offset += 4) {
+        send("pointermove", 1, -offset);
+        send("pointermove", 2, offset);
+      }
+      send("pointerup", 2, 80);
+      send("pointerup", 1, -80);
+      return { start: start.toArray(), chest: chest.toArray() };
+    });
+    await page.waitForFunction(() => (window as any).__lcwWorld3D.camState.currentDistance < 3.4);
+    const result = await page.evaluate(({ start, chest }) => {
+      const { player, camController, camState } = (window as any).__lcwWorld3D;
+      return {
+        inspecting: camController.inspectingDetail,
+        dragging: camState.isDragging,
+        angularSpeed: Math.hypot(camState.angularVelocityX, camState.angularVelocityY),
+        moved: player.position.distanceTo(player.position.clone().fromArray(start)),
+        distanceFromChest: camState.target.distanceTo(player.position.clone().fromArray(chest)),
+      };
+    }, input);
+    expect(result.inspecting).toBe(true);
+    expect(result.dragging).toBe(false);
+    expect(result.angularSpeed).toBe(0);
+    expect(result.moved).toBeLessThan(0.01);
+    expect(result.distanceFromChest).toBeLessThan(0.4);
+  });
+
   test("5. In-Browser Compass DOM sync: updates needle style without triggering React component re-renders", async ({
     page,
   }) => {

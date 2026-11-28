@@ -204,10 +204,10 @@ test.describe("Milestone 1 Empirical Challenger: Waypoint Math, Zero Allocations
     const waypointBtn = worldContainer.locator(".world-3d-waypoint-guide");
     await expect(waypointBtn).toBeVisible();
 
-    // Reset player position to (0, 1, 0)
+    // Start on open ground across the north plaza from the waypoint.
     await page.evaluate(() => {
       const lcw = (window as any).__lcwWorld3D;
-      lcw.player.position.set(0, 1, 0);
+      lcw.player.position.set(-12, 1, -3.6);
       lcw.player.clearDestination();
     });
 
@@ -221,7 +221,10 @@ test.describe("Milestone 1 Empirical Challenger: Waypoint Math, Zero Allocations
     // Click waypoint guide button
     await waypointBtn.click();
 
-    // Check player now has destination set to Badang Megalith (-6, 1, -8)
+    const stoneVisit = await page.evaluate(() => {
+      const stone = (window as any).__lcwWorld3D.env.landmarks.find((l: { id: string }) => l.id === "badang-stone");
+      return { x: stone.position.x, z: stone.position.z };
+    });
     const destAfter = await page.evaluate(() => {
       const lcw = (window as any).__lcwWorld3D;
       return lcw.player.targetPosition ? {
@@ -232,14 +235,14 @@ test.describe("Milestone 1 Empirical Challenger: Waypoint Math, Zero Allocations
     });
 
     expect(destAfter).not.toBeNull();
-    expect(destAfter?.x).toBeCloseTo(-6, 1);
-    expect(destAfter?.z).toBeCloseTo(-8, 1);
+    expect(destAfter?.x).toBeCloseTo(stoneVisit.x, 1);
+    expect(destAfter?.z).toBeCloseTo(stoneVisit.z, 1);
 
     // C. Click on ground canvas and verify destination changes to click point
-    await expect.poll(() => page.evaluate(() => {
+    await expect.poll(() => page.evaluate((visit) => {
       const { player } = (window as any).__lcwWorld3D;
-      return Math.hypot(player.position.x + 6, player.position.z + 8);
-    }), { timeout: 90000 }).toBeLessThan(0.5);
+      return Math.hypot(player.position.x - visit.x, player.position.z - visit.z);
+    }, stoneVisit), { timeout: 90000 }).toBeLessThan(0.5);
     // Project a point on the walkable ground through the current camera.
     const ground = await page.evaluate(() => {
       const { player, camera } = (window as any).__lcwWorld3D;
@@ -247,9 +250,9 @@ test.describe("Milestone 1 Empirical Challenger: Waypoint Math, Zero Allocations
       const rect = canvas.getBoundingClientRect();
       // Sample the top of the north bank around the landmark. The camera
       // eases into place and HUD controls can cover part of the projection.
-      for (const dx of [-2, 2, -3, 3]) {
-        for (const dz of [-2, 2, 0]) {
-          const point = player.position.clone().set(-6 + dx, 1, -8 + dz).project(camera);
+      for (const dx of [-5, 5, -6, 6]) {
+        for (const dz of [-4, -6, -2, 0]) {
+          const point = player.position.clone().set(player.position.x + dx, 1, player.position.z + dz).project(camera);
           if (Math.abs(point.x) > 0.75 || Math.abs(point.y) > 0.75 || Math.abs(point.z) > 1) continue;
           const x = (1 + point.x) * rect.width / 2;
           const y = (1 - point.y) * rect.height / 2;

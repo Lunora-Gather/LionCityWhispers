@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { getSurfaceFinish } from "../surfaceFinish";
 
 export type Astrolabe3DRing = {
   index: number;
@@ -53,7 +54,9 @@ function createAstrolabeDialTexture(ringIndex: number): THREE.CanvasTexture {
     ctx.stroke();
   }
 
-  return new THREE.CanvasTexture(canvas);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
 }
 
 function createStarWellTexture(): THREE.CanvasTexture {
@@ -85,7 +88,9 @@ function createStarWellTexture(): THREE.CanvasTexture {
     ctx.stroke();
   }
 
-  return new THREE.CanvasTexture(canvas);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
 }
 
 function createRosewoodTexture(): THREE.CanvasTexture {
@@ -110,7 +115,9 @@ function createRosewoodTexture(): THREE.CanvasTexture {
     ctx.stroke();
   }
 
-  return new THREE.CanvasTexture(canvas);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
 }
 
 export function createAstrolabeWorkshop(onSolved?: () => void): AstrolabeWorkshopHandle {
@@ -134,7 +141,9 @@ export function createAstrolabeWorkshop(onSolved?: () => void): AstrolabeWorksho
 
   const brassMaterial = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0xd6a64c,
+      map: getSurfaceFinish("brass"),
+      roughnessMap: getSurfaceFinish("brass"),
+      color: 0xb79861,
       roughness: 0.30,
       metalness: 0.78
     })
@@ -150,7 +159,7 @@ export function createAstrolabeWorkshop(onSolved?: () => void): AstrolabeWorksho
 
   const goldAccentMaterial = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0xf7cf68,
+      color: 0xe2cfa2,
       emissive: 0x4a3008,
       emissiveIntensity: 0.24,
       roughness: 0.22,
@@ -170,9 +179,9 @@ export function createAstrolabeWorkshop(onSolved?: () => void): AstrolabeWorksho
 
   const jadeJewelMaterial = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x2cd4b6,
+      color: 0x327861,
       emissive: 0x0e5e4f,
-      emissiveIntensity: 0.55,
+      emissiveIntensity: 0.16,
       roughness: 0.12,
       metalness: 0.22
     })
@@ -260,11 +269,11 @@ export function createAstrolabeWorkshop(onSolved?: () => void): AstrolabeWorksho
   root.add(coreBaseMesh);
 
   const cabochonPts = [
-    new THREE.Vector2(0.001, 0.22),
-    new THREE.Vector2(0.20, 0.20),
-    new THREE.Vector2(0.36, 0.11),
+    new THREE.Vector2(0.001, 0.0),
     new THREE.Vector2(0.42, 0.0),
-    new THREE.Vector2(0.001, 0.0)
+    new THREE.Vector2(0.36, 0.11),
+    new THREE.Vector2(0.20, 0.20),
+    new THREE.Vector2(0.001, 0.22)
   ];
   const coreMesh = new THREE.Mesh(trackGeo(new THREE.LatheGeometry(cabochonPts, 28)), jadeJewelMaterial);
   coreMesh.position.y = 0.17;
