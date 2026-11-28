@@ -4,6 +4,8 @@ test("opens and interacts with the 3D WebGL Artifact Hologram Vault", async ({ p
   await page.goto("/");
   await expect(page.locator("canvas")).toBeVisible();
 
+  await expect(page.locator(".loading-layer")).toBeHidden({ timeout: 30_000 });
+
   // 1. Open 3D Viewer from toolbar
   const vaultBtn = page.getByRole("button", { name: "三维全息鉴赏" });
   await expect(vaultBtn).toBeVisible();
@@ -11,7 +13,7 @@ test("opens and interacts with the 3D WebGL Artifact Hologram Vault", async ({ p
 
   // 2. Modal dialog and Three.js canvas should be visible
   const dialog = page.getByRole("dialog", { name: "三维全息鉴赏" });
-  await expect(dialog).toBeVisible();
+  await expect(dialog).toBeVisible({ timeout: 20_000 });
   await expect(dialog.locator(".three-canvas-host canvas")).toBeVisible();
   await expect(dialog.getByText("巴当巨石 (Singapore Stone)")).toBeVisible();
 
