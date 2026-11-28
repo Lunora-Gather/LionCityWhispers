@@ -113,14 +113,13 @@ export function PuzzleWorkshop3D({
       preserveDrawingBuffer: typeof navigator !== "undefined" && Boolean(navigator.webdriver)
     });
     const isSoftwareWebGL = isSoftwareWebGLRenderer(renderer);
-    const initWidth = Math.max(canvas.parentElement?.clientWidth || canvas.clientWidth || 840, 320);
-    const initHeight = Math.max(canvas.parentElement?.clientHeight || canvas.clientHeight || 420, 260);
+    const initWidth = Math.max(1, canvas.clientWidth);
+    const initHeight = Math.max(1, canvas.clientHeight);
     renderer.setPixelRatio(isSoftwareWebGL ? 1 : Math.min(window.devicePixelRatio, 2));
-    renderer.setSize(initWidth, initHeight, false);
     renderer.shadowMap.enabled = !isSoftwareWebGL;
     renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.15;
+    renderer.toneMappingExposure = 1.02;
 
     const scene = new THREE.Scene();
     scene.background = getMuseumBackdropTexture(false);
@@ -144,18 +143,18 @@ export function PuzzleWorkshop3D({
       camera.position.set(0, 1.85, 7.65);
       camera.lookAt(0, -0.78, 0);
     } else if (puzzleType === "runes") {
-      camera.position.set(0, 1.32, 6.85);
+      camera.position.set(1.10, 1.62, 7.45);
       camera.lookAt(0, -0.58, 0);
     } else {
-      camera.position.set(0, 4.75, 7.35);
+      camera.position.set(1.65, 5.35, 7.85);
       camera.lookAt(0, -1.18, 0);
     }
 
     // Dynamic 4-point + Hemisphere Museum Restorer Lighting
-    const ambientLight = new THREE.AmbientLight(0xfffaf0, 0.65);
+    const ambientLight = new THREE.AmbientLight(0xfffaf0, 0.32);
     scene.add(ambientLight);
 
-    const hemiLight = new THREE.HemisphereLight(0xfff6e5, 0x162725, 0.82);
+    const hemiLight = new THREE.HemisphereLight(0xfff6e5, 0x162725, 0.54);
     scene.add(hemiLight);
 
     const keySpot = new THREE.SpotLight(0xfffaed, 2.8, 24, Math.PI / 3.4, 0.45, 1);
@@ -167,7 +166,7 @@ export function PuzzleWorkshop3D({
     frontLight.position.set(-2.2, 2.4, 6.4);
     scene.add(frontLight);
 
-    const rimLight = new THREE.DirectionalLight(0x3de0c8, 1.35);
+    const rimLight = new THREE.DirectionalLight(0xa7c7c6, 1.10);
     rimLight.position.set(-5.8, 3.2, -4.5);
     scene.add(rimLight);
 
@@ -307,16 +306,19 @@ export function PuzzleWorkshop3D({
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
 
-    // Resize Handler
+    // Keep the entire row of stones or rings reachable even on a tall canvas.
+    const compositionAspect = puzzleType === "jigsaw" ? 1.55 : puzzleType === "runes" ? 1.45 : 1.28;
     const handleResize = () => {
-      if (!canvas) return;
-      const width = Math.max(canvas.parentElement?.clientWidth || canvas.clientWidth || 840, 320);
-      const height = Math.max(canvas.parentElement?.clientHeight || canvas.clientHeight || 420, 260);
+      const width = Math.max(1, canvas.clientWidth);
+      const height = Math.max(1, canvas.clientHeight);
       camera.aspect = width / height;
+      camera.zoom = Math.min(1, camera.aspect / compositionAspect);
       camera.updateProjectionMatrix();
       renderer.setSize(width, height, false);
     };
-    window.addEventListener("resize", handleResize);
+    handleResize();
+    const resizeObserver = new ResizeObserver(handleResize);
+    resizeObserver.observe(canvas);
 
     // Animation Loop
     let animationFrameId: number;
@@ -352,7 +354,7 @@ export function PuzzleWorkshop3D({
 
     return () => {
       cancelAnimationFrame(animationFrameId);
-      window.removeEventListener("resize", handleResize);
+      resizeObserver.disconnect();
       canvas.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);

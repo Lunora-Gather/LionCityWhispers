@@ -1,4 +1,6 @@
 import * as THREE from "three";
+import { getSurfaceFinish } from "./surfaceFinish";
+import { createRepairSeam, createStoneFragment, getStoneTextures, stoneCenters, stoneDepths } from "./sandstone";
 import type { ArtifactId } from "../state";
 import { getSoftParticleTexture } from "./world/World3DTextures";
 
@@ -10,132 +12,6 @@ export type Artifact3DHandle = {
   pulseResonance: () => void;
   dispose: () => void;
 };
-
-// Warm terracotta-ochre riverbed sandstone with stratified sedimentary bands & incised Kawi script rows
-function createStoneTexture(): { diffuse: THREE.CanvasTexture; bump: THREE.CanvasTexture } {
-  const canvas = document.createElement("canvas");
-  canvas.width = 512;
-  canvas.height = 512;
-  const ctx = canvas.getContext("2d")!;
-
-  const grad = ctx.createLinearGradient(0, 0, 512, 512);
-  grad.addColorStop(0, "#9b6447");
-  grad.addColorStop(0.38, "#ad7453");
-  grad.addColorStop(0.72, "#8c573d");
-  grad.addColorStop(1, "#9f694b");
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 512, 512);
-
-  // Subtle diagonal sedimentary strata bands
-  for (let band = -120; band < 620; band += 26) {
-    ctx.strokeStyle = band % 52 === 0 ? "rgba(196, 144, 104, 0.18)" : "rgba(74, 41, 26, 0.16)";
-    ctx.lineWidth = 8;
-    ctx.beginPath();
-    ctx.moveTo(0, band);
-    ctx.lineTo(512, band + 68);
-    ctx.stroke();
-  }
-
-  // Fine quartz & ironstone mineral grain
-  for (let i = 0; i < 3200; i++) {
-    const x = (i * 137.5) % 512;
-    const y = ((i * 293.7) % 512 + Math.sin(i) * 9 + 512) % 512;
-    const r = (i % 3) * 0.7 + 0.6;
-    const warm = 120 + (i % 75);
-    ctx.fillStyle = i % 5 === 0 ? "rgba(235, 198, 152, 0.25)" : `rgba(${warm}, ${Math.floor(warm * 0.66)}, ${Math.floor(warm * 0.46)}, 0.24)`;
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  const bumpCanvas = document.createElement("canvas");
-  bumpCanvas.width = 512;
-  bumpCanvas.height = 512;
-  const bctx = bumpCanvas.getContext("2d")!;
-  bctx.fillStyle = "#848484";
-  bctx.fillRect(0, 0, 512, 512);
-
-  for (let i = 0; i < 2200; i++) {
-    const x = (i * 173.3) % 512;
-    const y = (i * 311.9) % 512;
-    const v = i % 2 === 0 ? 158 : 102;
-    bctx.fillStyle = `rgba(${v}, ${v}, ${v}, 0.28)`;
-    bctx.beginPath();
-    bctx.arc(x, y, 1.4, 0, Math.PI * 2);
-    bctx.fill();
-  }
-
-  // Carved horizontal Kawi / Old Javanese paleographic inscription rows
-  for (let row = 42; row < 476; row += 28) {
-    // Faint ruled mason's guideline
-    ctx.strokeStyle = "rgba(62, 33, 20, 0.28)";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(24, row - 9);
-    ctx.lineTo(488, row - 9);
-    ctx.stroke();
-
-    for (let col = 28; col < 476; col += 22) {
-      const seed = row * 31 + col * 17;
-      const glyphType = seed % 5;
-      // Sunlit lower bevel highlight
-      ctx.strokeStyle = "rgba(238, 196, 148, 0.52)";
-      ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      ctx.arc(col + 8, row + 1.5, 6.5, 0.2, Math.PI * 1.35);
-      ctx.stroke();
-
-      // Recessed dark cinnabar-shadowed Kawi glyph stroke
-      ctx.strokeStyle = "rgba(56, 26, 15, 0.78)";
-      ctx.lineWidth = 2.4;
-      bctx.strokeStyle = "#1c1c1c";
-      bctx.lineWidth = 3.4;
-
-      for (const targetCtx of [ctx, bctx]) {
-        targetCtx.beginPath();
-        if (glyphType === 0) {
-          targetCtx.arc(col + 8, row, 6, 0.15, Math.PI * 1.55);
-          targetCtx.moveTo(col + 14, row - 6);
-          targetCtx.lineTo(col + 14, row + 7);
-        } else if (glyphType === 1) {
-          targetCtx.moveTo(col + 3, row + 6);
-          targetCtx.lineTo(col + 5, row - 6);
-          targetCtx.lineTo(col + 12, row - 6);
-          targetCtx.lineTo(col + 14, row + 6);
-          targetCtx.moveTo(col + 8, row - 6);
-          targetCtx.lineTo(col + 8, row + 4);
-        } else if (glyphType === 2) {
-          targetCtx.arc(col + 6, row - 1, 4.5, 0, Math.PI * 1.8);
-          targetCtx.moveTo(col + 11, row - 5);
-          targetCtx.lineTo(col + 15, row + 6);
-        } else if (glyphType === 3) {
-          targetCtx.moveTo(col + 2, row - 5);
-          targetCtx.lineTo(col + 15, row - 5);
-          targetCtx.moveTo(col + 7, row - 5);
-          targetCtx.lineTo(col + 5, row + 6);
-          targetCtx.lineTo(col + 13, row + 6);
-        } else {
-          targetCtx.arc(col + 9, row + 1, 5.5, Math.PI * 0.6, Math.PI * 2.1);
-          targetCtx.moveTo(col + 5, row - 7);
-          targetCtx.lineTo(col + 13, row - 7);
-        }
-        targetCtx.stroke();
-      }
-    }
-  }
-
-  const diffuse = new THREE.CanvasTexture(canvas);
-  diffuse.wrapS = THREE.RepeatWrapping;
-  diffuse.wrapT = THREE.RepeatWrapping;
-  diffuse.repeat.set(0.45, 0.45);
-
-  const bump = new THREE.CanvasTexture(bumpCanvas);
-  bump.wrapS = THREE.RepeatWrapping;
-  bump.wrapT = THREE.RepeatWrapping;
-  bump.repeat.set(0.45, 0.45);
-
-  return { diffuse, bump };
-}
 
 function createBronzeTexture(): { diffuse: THREE.CanvasTexture; bump: THREE.CanvasTexture } {
   const canvas = document.createElement("canvas");
@@ -173,6 +49,7 @@ function createBronzeTexture(): { diffuse: THREE.CanvasTexture; bump: THREE.Canv
   }
 
   const diffuse = new THREE.CanvasTexture(canvas);
+  diffuse.colorSpace = THREE.SRGBColorSpace;
 
   const bumpCanvas = document.createElement("canvas");
   bumpCanvas.width = 512;
@@ -229,6 +106,7 @@ function createAstrolabeDialTexture(): { diffuse: THREE.CanvasTexture; bump: THR
   }
 
   const diffuse = new THREE.CanvasTexture(canvas);
+  diffuse.colorSpace = THREE.SRGBColorSpace;
 
   const bumpCanvas = document.createElement("canvas");
   bumpCanvas.width = 512;
@@ -286,6 +164,7 @@ function createBambooTexture(): { diffuse: THREE.CanvasTexture; bump: THREE.Canv
   }
 
   const diffuse = new THREE.CanvasTexture(canvas);
+  diffuse.colorSpace = THREE.SRGBColorSpace;
 
   const bumpCanvas = document.createElement("canvas");
   bumpCanvas.width = 256;
@@ -361,26 +240,6 @@ function createJadeCloudTexture(): { diffuse: THREE.CanvasTexture; bump: THREE.C
   };
 }
 
-// Chiseled geological edge relief preserving flat inscribed front/back stele faces
-function sculptSteleSlab(geo: THREE.BufferGeometry, halfDepth: number, edgeAmp = 0.032) {
-  geo.center();
-  const pos = geo.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    const vx = pos.getX(i);
-    const vy = pos.getY(i);
-    const vz = pos.getZ(i);
-    const faceFactor = Math.min(1, Math.abs(vz) / Math.max(0.01, halfDepth));
-    // Side fracture facets get stronger rock-chisel undulation; front face gets gentle hand-dressed stone undulation
-    const sideWeight = 1 - faceFactor * 0.72;
-    const strata = Math.sin(vy * 8.5 + vx * 3.2) * Math.cos(vx * 7.1 - vz * 5.4);
-    const dx = strata * edgeAmp * sideWeight;
-    const dy = Math.cos(vx * 9.2 + vy * 5.7) * edgeAmp * 0.65 * sideWeight;
-    const dz = Math.sin(vx * 6.4 + vy * 6.8) * 0.012;
-    pos.setXYZ(i, vx + dx, vy + dy, vz + dz);
-  }
-  geo.computeVertexNormals();
-}
-
 function createPolygonShape(points: Array<[number, number]>): THREE.Shape {
   const shape = new THREE.Shape();
   shape.moveTo(points[0][0], points[0][1]);
@@ -439,7 +298,9 @@ function createSealTabletTexture(glyph: string, subLabel: string, uvStyle = fals
     ctx.fillText(subLabel, 80, 152);
   }
 
-  return new THREE.CanvasTexture(canvas);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
 }
 
 export function createArtifact3D(id: ArtifactId): Artifact3DHandle {
@@ -471,16 +332,15 @@ export function createArtifact3D(id: ArtifactId): Artifact3DHandle {
 
   if (id === "badang-stone") {
     // 3D Singapore Stone: 3 Interlocking Chiseled Red-Ochre Sandstone Stele Wedges + Flush Kintsugi Gold Lacquer Seams
-    const { diffuse: stoneTex, bump: stoneBump } = createStoneTexture();
-    trackTex(stoneTex);
-    trackTex(stoneBump);
+    const { diffuse: stoneTex, bump: stoneBump, sides } = getStoneTextures();
+    const fractureMat = trackMat(new THREE.MeshStandardMaterial({ map: sides, roughness: 0.96, color: 0xb9a189 }));
 
     const stoneMat = trackMat(
       new THREE.MeshStandardMaterial({
         map: stoneTex,
         bumpMap: stoneBump,
-        bumpScale: 0.055,
-        color: 0xd9b396,
+        bumpScale: 0.043,
+        color: 0xfff6e9,
         roughness: 0.78,
         metalness: 0.08
       })
@@ -516,108 +376,19 @@ export function createArtifact3D(id: ArtifactId): Artifact3DHandle {
     );
     emissiveMaterials.push(cinnabarInlayMat);
 
-    // Three interlocking wedge silhouettes forming the iconic fractured Singapore Stone slab
-    // Seam A runs from (-0.52, -1.28) -> (-0.18, -0.18) -> (-0.42, 0.92)
-    // Seam B runs from (-0.18, -0.18) -> (0.46, 0.88) & downward (-0.18, -0.18) -> (0.24, -1.28)
-    const wedgeDefs: Array<{
-      pts: Array<[number, number]>;
-      pos: [number, number, number];
-      explodeDir: [number, number, number];
-      glyph: string;
-      sub: string;
-      badgeOffset: [number, number];
-      depth: number;
-    }> = [
-      {
-        pts: [
-          [-1.56, -1.22],
-          [-0.55, -1.26],
-          [-0.21, -0.18],
-          [-0.45, 0.90],
-          [-1.12, 1.12],
-          [-1.62, 0.38],
-          [-1.68, -0.58]
-        ],
-        pos: [-0.94, -0.07, 0],
-        explodeDir: [-1, -0.12, 0.15],
-        glyph: "力",
-        sub: "KAWI · I",
-        badgeOffset: [-0.02, -0.08],
-        depth: 0.44
-      },
-      {
-        pts: [
-          [-0.42, 0.93],
-          [-0.17, -0.14],
-          [0.45, 0.89],
-          [0.72, 1.24],
-          [0.06, 1.56],
-          [-0.68, 1.26]
-        ],
-        pos: [-0.01, 0.71, 0.01],
-        explodeDir: [0, 0.95, 0.25],
-        glyph: "石",
-        sub: "MAJAPAHIT",
-        badgeOffset: [0.02, 0.04],
-        depth: 0.46
-      },
-      {
-        pts: [
-          [-0.51, -1.26],
-          [0.58, -1.26],
-          [1.54, -1.04],
-          [1.64, -0.14],
-          [1.36, 0.74],
-          [0.48, 0.86],
-          [-0.15, -0.18]
-        ],
-        pos: [0.56, -0.20, 0],
-        explodeDir: [1, -0.15, 0.15],
-        glyph: "潮",
-        sub: "TEMASEK",
-        badgeOffset: [0.22, -0.06],
-        depth: 0.44
-      }
-    ];
-
-    for (let w = 0; w < wedgeDefs.length; w++) {
-      const def = wedgeDefs[w];
+    const marks = [["力", "KAWI · I"], ["石", "MAJAPAHIT"], ["潮", "TEMASEK"]];
+    for (const [w, [glyph, sub]] of marks.entries()) {
       const wedgeGroup = new THREE.Group();
-
-      // Convert world-space polygon vertices around def.pos so each piece pivots around its own centroid
-      const localPts: Array<[number, number]> = def.pts.map(([px, py]) => [px - def.pos[0], py - def.pos[1]]);
-      const shape = createPolygonShape(localPts);
-      const slabGeo = trackGeo(
-        new THREE.ExtrudeGeometry(shape, {
-          depth: def.depth,
-          bevelEnabled: true,
-          bevelThickness: 0.055,
-          bevelSize: 0.045,
-          bevelSegments: 3,
-          curveSegments: 8
-        })
-      );
-      // Center Z only so local X/Y match the exact interlocking seam coordinates
-      slabGeo.translate(0, 0, -def.depth * 0.5);
-      const posAttr = slabGeo.attributes.position;
-      for (let i = 0; i < posAttr.count; i++) {
-        const vx = posAttr.getX(i);
-        const vy = posAttr.getY(i);
-        const vz = posAttr.getZ(i);
-        const edgeWeight = 1 - Math.min(1, Math.abs(vz) / (def.depth * 0.52)) * 0.75;
-        const n = Math.sin((vx + def.pos[0]) * 8.2 + (vy + def.pos[1]) * 5.4) * 0.022 * edgeWeight;
-        posAttr.setXYZ(i, vx + n, vy + n * 0.7, vz + Math.cos(vx * 6.5 + vy * 6.1) * 0.01);
-      }
-      slabGeo.computeVertexNormals();
-
-      const slabMesh = new THREE.Mesh(slabGeo, stoneMat);
+      const depth = stoneDepths[w];
+      const slabMesh = new THREE.Mesh(trackGeo(createStoneFragment(w)), [stoneMat, fractureMat]);
       slabMesh.castShadow = true;
       slabMesh.receiveShadow = true;
       wedgeGroup.add(slabMesh);
 
       // Sunken chiseled epigraphic cartouche displaying the deciphered Kawi seal character
       const cartGroup = new THREE.Group();
-      cartGroup.position.set(def.badgeOffset[0], def.badgeOffset[1], def.depth * 0.5 + 0.048);
+      cartGroup.position.set(0, -0.16, depth * 0.5 + 0.075);
+      cartGroup.scale.setScalar(0.80);
 
       const bezelMesh = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.46, 0.54, 0.028)), goldMat);
       cartGroup.add(bezelMesh);
@@ -626,7 +397,7 @@ export function createArtifact3D(id: ArtifactId): Artifact3DHandle {
       recessMesh.position.z = 0.006;
       cartGroup.add(recessMesh);
 
-      const sealTex = trackTex(createSealTabletTexture(def.glyph, def.sub, false));
+      const sealTex = trackTex(createSealTabletTexture(glyph, sub, false));
       const sealMat = trackMat(
         new THREE.MeshStandardMaterial({
           map: sealTex,
@@ -639,7 +410,7 @@ export function createArtifact3D(id: ArtifactId): Artifact3DHandle {
       cartGroup.add(sealPlane);
 
       // UV fluorescent cinnabar pigment overlay on each cartouche
-      const uvTex = trackTex(createSealTabletTexture(def.glyph, def.sub, true));
+      const uvTex = trackTex(createSealTabletTexture(glyph, sub, true));
       const uvMat = trackMat(
         new THREE.MeshBasicMaterial({
           map: uvTex,
@@ -657,92 +428,32 @@ export function createArtifact3D(id: ArtifactId): Artifact3DHandle {
       // Apex fragment carries a carved Majapahit 8-rayed Surya sun-lotus crest above the Kawi rows
       if (w === 1) {
         const sunRing = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.19, 0.018, 10, 28)), cinnabarInlayMat);
-        sunRing.position.set(0.02, 0.48, def.depth * 0.5 + 0.052);
+        sunRing.position.set(0.02, 0.48, depth * 0.5 + 0.085);
         wedgeGroup.add(sunRing);
         const rayGeo = trackGeo(new THREE.ConeGeometry(0.028, 0.09, 6));
         for (let r = 0; r < 8; r++) {
           const ang = (r * Math.PI) / 4;
           const ray = new THREE.Mesh(rayGeo, goldMat);
-          ray.position.set(0.02 + Math.cos(ang) * 0.24, 0.48 + Math.sin(ang) * 0.24, def.depth * 0.5 + 0.052);
+          ray.position.set(0.02 + Math.cos(ang) * 0.24, 0.48 + Math.sin(ang) * 0.24, depth * 0.5 + 0.085);
           ray.rotation.z = ang - Math.PI / 2;
           wedgeGroup.add(ray);
         }
       }
 
-      wedgeGroup.position.set(def.pos[0], def.pos[1] + 0.08, def.pos[2]);
+      wedgeGroup.position.x = stoneCenters[w];
       root.add(wedgeGroup);
       movableParts.push({
         mesh: wedgeGroup,
-        direction: new THREE.Vector3(...def.explodeDir).normalize(),
+        direction: new THREE.Vector3(w - 1, w === 1 ? 1 : -0.12, 0.17).normalize(),
         distance: 0.95
       });
     }
 
-    // Flush 3D Kintsugi Gold Lacquer Fracture Seams routed precisely along the Y-shaped fracture clefts (front & back)
-    const frontZ = 0.275;
-    const backZ = -0.275;
-    const seamCurves: Array<Array<[number, number, number]>> = [
-      // Left-to-junction lower fracture (front)
-      [
-        [-0.53, -1.18, frontZ],
-        [-0.36, -0.68, frontZ + 0.01],
-        [-0.19, -0.10, frontZ + 0.015]
-      ],
-      // Junction-to-upper-left fracture (front)
-      [
-        [-0.19, -0.10, frontZ + 0.015],
-        [-0.31, 0.42, frontZ + 0.01],
-        [-0.43, 0.98, frontZ],
-        [-0.54, 1.24, 0.12]
-      ],
-      // Junction-to-upper-right fracture (front)
-      [
-        [-0.19, -0.10, frontZ + 0.015],
-        [0.14, 0.40, frontZ + 0.012],
-        [0.46, 0.96, frontZ],
-        [0.62, 1.22, 0.10]
-      ],
-      // Rear fracture veins (back)
-      [
-        [-0.53, -1.18, backZ],
-        [-0.19, -0.10, backZ - 0.012],
-        [-0.43, 0.98, backZ]
-      ],
-      [
-        [-0.19, -0.10, backZ - 0.012],
-        [0.16, 0.42, backZ - 0.01],
-        [0.46, 0.96, backZ]
-      ]
-    ];
-
     const seamGroup = new THREE.Group();
-    for (let s = 0; s < seamCurves.length; s++) {
-      const curve = new THREE.CatmullRomCurve3(seamCurves[s].map((p) => new THREE.Vector3(p[0], p[1], p[2])));
-      const tubeGeo = trackGeo(new THREE.TubeGeometry(curve, 20, s < 3 ? 0.026 : 0.022, 8, false));
-      seamGroup.add(new THREE.Mesh(tubeGeo, goldMat));
-    }
-
-    // 5 Hammered Gold Repair Staples (Juci / 锔钉) bridging the fracture lines
-    const stapleGeo = trackGeo(new THREE.BoxGeometry(0.16, 0.028, 0.024));
-    const rivetGeo = trackGeo(new THREE.SphereGeometry(0.022, 8, 8));
-    const stapleSpots: Array<[number, number, number, number]> = [
-      [-0.36, -0.66, frontZ + 0.02, -0.32],
-      [-0.31, 0.42, frontZ + 0.02, 0.24],
-      [0.15, 0.42, frontZ + 0.02, -0.55],
-      [-0.34, -0.58, backZ - 0.02, 0.32],
-      [0.16, 0.42, backZ - 0.02, 0.55]
-    ];
-    for (const [sx, sy, sz, rotZ] of stapleSpots) {
-      const staple = new THREE.Group();
-      staple.position.set(sx, sy, sz);
-      staple.rotation.z = rotZ;
-      staple.add(new THREE.Mesh(stapleGeo, goldMat));
-      for (const rx of [-0.065, 0.065]) {
-        const pin = new THREE.Mesh(rivetGeo, cinnabarInlayMat);
-        pin.position.x = rx;
-        staple.add(pin);
+    for (const fault of [0, 1]) {
+      for (const back of [false, true]) {
+        seamGroup.add(new THREE.Mesh(trackGeo(createRepairSeam(fault, back)), goldMat));
       }
-      seamGroup.add(staple);
     }
     root.add(seamGroup);
     movableParts.push({
@@ -805,7 +516,8 @@ export function createArtifact3D(id: ArtifactId): Artifact3DHandle {
         map: bronzeTex,
         bumpMap: bronzeBump,
         bumpScale: 0.045,
-        color: 0xb6905c,
+        color: 0xdac8ae,
+        roughnessMap: getSurfaceFinish("brass"),
         roughness: 0.36,
         metalness: 0.68
       })
@@ -822,7 +534,8 @@ export function createArtifact3D(id: ArtifactId): Artifact3DHandle {
 
     const goldTrimMat = trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0xf4c963,
+        color: 0xd2b477,
+        map: getSurfaceFinish("brass"),
         emissive: 0x4a3008,
         emissiveIntensity: 0.25,
         roughness: 0.24,
@@ -1137,8 +850,9 @@ export function createArtifact3D(id: ArtifactId): Artifact3DHandle {
       new THREE.MeshStandardMaterial({
         map: dialTex,
         bumpMap: dialBump,
-        bumpScale: 0.04,
-        color: 0xe0b55c,
+        bumpScale: 0.014,
+        color: 0xf6e7c5,
+        roughnessMap: getSurfaceFinish("brass"),
         roughness: 0.28,
         metalness: 0.72
       })
@@ -1146,7 +860,8 @@ export function createArtifact3D(id: ArtifactId): Artifact3DHandle {
 
     const brightGoldMat = trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0xf7cf6d,
+        color: 0xdac69a,
+        map: getSurfaceFinish("brass"),
         emissive: 0x452d08,
         emissiveIntensity: 0.22,
         roughness: 0.22,
@@ -1240,6 +955,13 @@ export function createArtifact3D(id: ArtifactId): Artifact3DHandle {
         curveSegments: 56
       })
     );
+    // ExtrudeGeometry emits world-space cap UVs. Register the circular dial
+    // with the rim so each engraved division sits at its actual bearing.
+    const dialUv = outerExtrudeGeo.getAttribute("uv");
+    const dialPos = outerExtrudeGeo.getAttribute("position");
+    for (let i = 0; i < dialUv.count; i++) {
+      dialUv.setXY(i, 0.5 + dialPos.getX(i)/3.05, 0.5 + dialPos.getY(i)/3.05);
+    }
     outerExtrudeGeo.translate(0, 0, -0.06);
     outerGroup.add(new THREE.Mesh(outerExtrudeGeo, brassMat));
 
@@ -1385,12 +1107,12 @@ export function createArtifact3D(id: ArtifactId): Artifact3DHandle {
     rubyGroup.position.z = 0.24;
 
     const cabochonPts = [
-      new THREE.Vector2(0.001, 0.16),
-      new THREE.Vector2(0.14, 0.14),
-      new THREE.Vector2(0.24, 0.08),
-      new THREE.Vector2(0.28, 0.0),
+      new THREE.Vector2(0.001, -0.05),
       new THREE.Vector2(0.25, -0.05),
-      new THREE.Vector2(0.001, -0.05)
+      new THREE.Vector2(0.28, 0.0),
+      new THREE.Vector2(0.24, 0.08),
+      new THREE.Vector2(0.14, 0.14),
+      new THREE.Vector2(0.001, 0.16)
     ];
     const cabochonGeo = trackGeo(new THREE.LatheGeometry(cabochonPts, 24));
     cabochonGeo.rotateX(Math.PI / 2);
@@ -1480,7 +1202,7 @@ export function createArtifact3D(id: ArtifactId): Artifact3DHandle {
         map: bambooTex,
         bumpMap: bambooBump,
         bumpScale: 0.045,
-        color: 0xa4c88c,
+        color: 0xd4c99b,
         emissive: 0x162918,
         emissiveIntensity: 0.16,
         roughness: 0.44,
@@ -1499,13 +1221,15 @@ export function createArtifact3D(id: ArtifactId): Artifact3DHandle {
     );
 
     const jadeMat = trackMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshPhysicalMaterial({
+        clearcoat: 0.42,
+        clearcoatRoughness: 0.21,
         map: jadeTex,
         bumpMap: jadeBump,
         bumpScale: 0.035,
-        color: 0x5ce6c2,
-        emissive: 0x115e4b,
-        emissiveIntensity: 0.30,
+        color: 0x8fb69e,
+        emissive: 0x114136,
+        emissiveIntensity: 0.10,
         roughness: 0.15,
         metalness: 0.10
       })
@@ -1718,13 +1442,13 @@ export function createArtifact3D(id: ArtifactId): Artifact3DHandle {
 
     // Lathe-profiled bronze temple striker disc
     const strikerPts = [
-      new THREE.Vector2(0.001, 0.14),
-      new THREE.Vector2(0.12, 0.12),
-      new THREE.Vector2(0.24, 0.04),
-      new THREE.Vector2(0.29, 0.0),
-      new THREE.Vector2(0.24, -0.04),
+      new THREE.Vector2(0.001, -0.13),
       new THREE.Vector2(0.10, -0.11),
-      new THREE.Vector2(0.001, -0.13)
+      new THREE.Vector2(0.24, -0.04),
+      new THREE.Vector2(0.29, 0.0),
+      new THREE.Vector2(0.24, 0.04),
+      new THREE.Vector2(0.12, 0.12),
+      new THREE.Vector2(0.001, 0.14)
     ];
     const strikerGeo = trackGeo(new THREE.LatheGeometry(strikerPts, 28));
     clapperGroup.add(new THREE.Mesh(strikerGeo, brassBellMat));
@@ -1775,6 +1499,7 @@ export function createArtifact3D(id: ArtifactId): Artifact3DHandle {
       waveMesh.rotation.x = Math.PI / 2;
       waveMesh.position.y = -0.28 + r * 0.38;
       root.add(waveMesh);
+      waveMesh.visible = false;
       harmonicWaveRings.push(waveMesh);
     }
 
@@ -1793,6 +1518,7 @@ export function createArtifact3D(id: ArtifactId): Artifact3DHandle {
   }
 
   // Store initial local positions for exploded-view animations
+  const baseEmissive = emissiveMaterials.map(material => material.emissiveIntensity);
   const basePositions = movableParts.map((item) => item.mesh.position.clone());
 
   return {
@@ -1815,6 +1541,7 @@ export function createArtifact3D(id: ArtifactId): Artifact3DHandle {
         }
         for (let r = 0; r < harmonicWaveRings.length; r++) {
           const ring = harmonicWaveRings[r];
+          ring.visible = true;
           const rippleScale = 1 + ((1 - resonancePulse + r * 0.35) % 1) * 0.45 * env;
           ring.scale.set(rippleScale, rippleScale, 1);
         }
@@ -1826,7 +1553,7 @@ export function createArtifact3D(id: ArtifactId): Artifact3DHandle {
           chimeTubes[i].rotation.set(0, 0, 0);
         }
         for (let r = 0; r < harmonicWaveRings.length; r++) {
-          harmonicWaveRings[r].scale.set(1, 1, 1);
+          harmonicWaveRings[r].visible = false;
         }
       }
     },
@@ -1839,8 +1566,8 @@ export function createArtifact3D(id: ArtifactId): Artifact3DHandle {
       }
     },
     setUvMode: (enabled: boolean) => {
-      for (const mat of emissiveMaterials) {
-        mat.emissiveIntensity = enabled ? 1.95 : 0.55;
+      for (const [i, mat] of emissiveMaterials.entries()) {
+        mat.emissiveIntensity = enabled ? 1.95 : baseEmissive[i];
       }
       for (const uvMat of uvOverlayMaterials) {
         uvMat.opacity = enabled ? 0.92 : 0;

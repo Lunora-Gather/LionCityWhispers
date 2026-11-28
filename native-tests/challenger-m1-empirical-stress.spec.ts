@@ -1,4 +1,5 @@
 import { expect, test } from "./safari";
+import { quay, riverCenterZ } from "../src/game/three/world/riverfrontLayout";
 import * as THREE from "three";
 import { HydrodynamicRiverSystem, WaterSurfaceSample } from "../src/game/three/world/World3DHydrodynamics";
 
@@ -16,11 +17,11 @@ test.describe("Empirical Challenger M1: Mathematical Correctness & Stability Sui
       normalZ: 0,
       foam: 0,
       currentVx: 0,
-      depth: 0.65
+      depth: hydro.waterDepth
     };
 
     const xRange = [-100, -75, -50, -35.0, -20, -5, 0, 5, 20, 27.0, 50, 75, 100];
-    const zRange = [-50, -25, -10, -1.2, 0, 2.5, 4.4, 6.8, 10, 25, 50];
+    const zRange = [-50, -10, quay.northWater, 0, riverCenterZ, quay.southWater - 1.4, quay.southWater, 75, 100];
     const tRange = [0, 0.001, 1.0, 60.0, 3600.0, 86400.0, 100000.0];
 
     for (const t of tRange) {
@@ -65,7 +66,7 @@ test.describe("Empirical Challenger M1: Mathematical Correctness & Stability Sui
     const norm = new THREE.Vector3();
 
     const xCoords = [-35, -20, -10, 0, 10, 20, 27];
-    const zCoords = [-1.2, 0.0, 2.5, 4.4, 6.8];
+    const zCoords = [quay.northWater, 0, riverCenterZ, quay.southWater - 1, quay.southWater];
     const times = [0, 0.5, 10.0, 100.0, 5000.0, 100000.0];
 
     for (const t of times) {
@@ -90,9 +91,9 @@ test.describe("Empirical Challenger M1: Mathematical Correctness & Stability Sui
     const tSteps = 20;
 
     for (let ix = 0; ix <= xSteps; ix++) {
-      const x = -35.0 + (ix / xSteps) * (27.0 - (-35.0));
+      const x = quay.centerX + (ix / xSteps - 0.5) * quay.width;
       for (let iz = 0; iz <= zSteps; iz++) {
-        const z = -1.2 + (iz / zSteps) * (6.8 - (-1.2));
+        const z = quay.northWater + (iz / zSteps) * (quay.southWater - quay.northWater);
         for (let it = 0; it <= tSteps; it++) {
           const t = (it / tSteps) * 60.0;
           hydro.computeSurfaceNormal(x, z, t, norm);
@@ -115,8 +116,8 @@ test.describe("Empirical Challenger M1: Mathematical Correctness & Stability Sui
     let inversions = 0;
 
     for (let i = 0; i < 10000; i++) {
-      const x = -35.0 + Math.random() * (27.0 - (-35.0));
-      const z = -1.2 + Math.random() * (6.8 - (-1.2));
+      const x = quay.centerX + (Math.random() - 0.5) * quay.width;
+      const z = quay.northWater + Math.random() * (quay.southWater - quay.northWater);
       const t = Math.random() * 10000.0;
 
       hydro.computeSurfaceNormal(x, z, t, norm);
@@ -147,9 +148,9 @@ test.describe("Empirical Challenger M1: Mathematical Correctness & Stability Sui
     const eps = 1e-4;
     // Test points in undisturbed fairway (x in [8, 20] away from piers and boat wake sources)
     const testPoints = [
-      { x: 10.0, z: 2.5, t: 1.5 },
-      { x: 18.0, z: 2.5, t: 10.2 },
-      { x: 22.0, z: 3.0, t: 45.7 }
+      { x: 10.0, z: riverCenterZ, t: 1.5 },
+      { x: 18.0, z: riverCenterZ, t: 10.2 },
+      { x: 22.0, z: riverCenterZ + 0.6, t: 45.7 }
     ];
 
     for (const pt of testPoints) {

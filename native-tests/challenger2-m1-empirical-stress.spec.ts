@@ -1,3 +1,5 @@
+import { lighterBerths, lighterWakeOrigin } from "../src/game/three/world/lighterBerths";
+import { quay, bridge, portalHalfSpacing, riverCenterZ, stepsEnd } from "../src/game/three/world/riverfrontLayout";
 import { expect, test } from "./safari";
 import * as THREE from "three";
 import {
@@ -80,15 +82,12 @@ test.describe("Challenger 2 Empirical Stress Test: Hydrodynamic Guarantees & Bou
     // 6. Shoreline damping zone (South wall)
     // 7. Water steps damping zone
     // 8. Riverbed shallow margin
+    const wake = lighterWakeOrigin(lighterBerths[0]);
+    const pierX = bridge.x - portalHalfSpacing, pierZ = quay.northWater + 0.75;
     const testPoints = [
-      { x: 0.0, z: 2.5 },
-      { x: -0.2, z: 0.6 },
-      { x: 2.0, z: 0.6 },
-      { x: -6.0 + 8.0, z: 3.5 + 8.0 * 0.353553 },
-      { x: -10.0, z: -1.0 },
-      { x: 10.0, z: 6.5 },
-      { x: 2.4, z: -0.2 },
-      { x: -20.0, z: 0.0 }
+      { x: 0, z: riverCenterZ }, { x: pierX - 0.2, z: pierZ }, { x: pierX + 2, z: pierZ },
+      { x: wake.x + 8, z: wake.z + 8 * 0.353553 }, { x: -10, z: quay.northWater },
+      { x: 10, z: quay.southWater - 0.15 }, { x: quay.stepsX, z: stepsEnd }, { x: -20, z: 0 }
     ];
 
     const totalTicks = 10000;
@@ -138,106 +137,43 @@ test.describe("Challenger 2 Empirical Stress Test: Hydrodynamic Guarantees & Bou
   /* ========================================================================= */
   /* 2. Shoreline Damping & Retaining Wall Boundary Zero-Amplitude Check       */
   /* ========================================================================= */
-  test("C2-2. Shoreline damping strictly forces wave amplitude to zero at retaining walls (z = -1.2, z = 6.8) without geometry clipping", () => {
+  test("C2-2. Shoreline damping reaches zero on both retaining walls and water steps", () => {
     const hydro = new HydrodynamicRiverSystem();
-    const disp = new THREE.Vector3();
-    const norm = new THREE.Vector3();
-    const times = [0, 0.05, 0.5, 1.25, 5.0, 15.0, 60.0, 150.0, 500.0, 1000.0];
-
-    // North retaining wall is at z = -1.2
-    // South retaining wall is at z = 6.8
-    // Longitudinal extent of Singapore River model: x in [-35.0, 27.0]
-    const xPositions: number[] = [];
-    for (let x = -35.0; x <= 27.0; x += 1.0) {
-      xPositions.push(x);
+    const disp = new THREE.Vector3(), norm = new THREE.Vector3();
+    const times = [0, 0.05, 0.5, 1.25, 5, 15, 60, 150, 500, 1000];
+    const xs = Array.from({ length: 53 }, (_, i) => quay.centerX - quay.width / 2 + i * quay.width / 52);
+    const zs = [quay.northWater, quay.southWater, quay.northWater - 0.01, quay.southWater + 0.01,
+      quay.northWater - 5, quay.southWater + 5];
+    for (const x of xs) for (const z of zs) for (const t of times) {
+      hydro.computeDisplacement(x, z, t, disp);
+      hydro.computeSurfaceNormal(x, z, t, norm);
+      expect(hydro.getShorelineDamping(x, z)).toBe(0);
+      expect(disp.lengthSq()).toBe(0);
+      expect(norm.y).toBe(1);
     }
-
-    // A. Verify zero displacement and strictly vertical normal (0, 1, 0) at North retaining wall (z = -1.2)
-    for (const t of times) {
-      for (const x of xPositions) {
-        const damping = hydro.getShorelineDamping(x, -1.2);
-        hydro.computeDisplacement(x, -1.2, t, disp);
-        hydro.computeSurfaceNormal(x, -1.2, t, norm);
-
-        expect(damping).toBe(0.0);
-        expect(Math.abs(disp.x)).toBe(0);
-        expect(Math.abs(disp.y)).toBe(0);
-        expect(Math.abs(disp.z)).toBe(0);
-
-        expect(Math.abs(norm.x)).toBe(0);
+    // The two lateral ends of the water mesh must join the cutaway without motion.
+    for (const x of [quay.centerX - quay.width / 2, quay.centerX + quay.width / 2]) {
+      for (const z of [quay.northWater, riverCenterZ, quay.southWater]) for (const t of times) {
+        hydro.computeDisplacement(x, z, t, disp);
+        hydro.computeSurfaceNormal(x, z, t, norm);
+        expect(disp.lengthSq()).toBe(0);
         expect(norm.y).toBe(1);
-        expect(Math.abs(norm.z)).toBe(0);
       }
     }
-
-    // B. Verify zero displacement and strictly vertical normal (0, 1, 0) at South retaining wall (z = 6.8)
-    for (const t of times) {
-      for (const x of xPositions) {
-        const damping = hydro.getShorelineDamping(x, 6.8);
-        hydro.computeDisplacement(x, 6.8, t, disp);
-        hydro.computeSurfaceNormal(x, 6.8, t, norm);
-
-        expect(damping).toBe(0.0);
-        expect(Math.abs(disp.x)).toBe(0);
-        expect(Math.abs(disp.y)).toBe(0);
-        expect(Math.abs(disp.z)).toBe(0);
-
-        expect(Math.abs(norm.x)).toBe(0);
-        expect(norm.y).toBe(1);
-        expect(Math.abs(norm.z)).toBe(0);
+    for (const [edge, inward] of [[quay.northWater, 1], [quay.southWater, -1]]) {
+      let prior = 0;
+      for (let s = 0; s <= 17; s++) {
+        const d = hydro.getShorelineDamping(0, edge + inward * s * 0.05);
+        expect(d).toBeGreaterThanOrEqual(prior);
+        expect(d).toBeLessThanOrEqual(1);
+        prior = d;
       }
+      expect(prior).toBeCloseTo(1, 4);
     }
-
-    // C. Verify beyond retaining walls (z < -1.2 and z > 6.8), displacement remains strictly 0 and normal (0, 1, 0)
-    const outsideZ = [-5.0, -2.5, -1.5, -1.21, 6.81, 7.5, 10.0, 15.0];
-    for (const z of outsideZ) {
-      for (const t of times) {
-        hydro.computeDisplacement(0.0, z, t, disp);
-        hydro.computeSurfaceNormal(0.0, z, t, norm);
-        const damping = hydro.getShorelineDamping(0.0, z);
-
-        expect(damping).toBe(0.0);
-        expect(Math.abs(disp.x)).toBe(0);
-        expect(Math.abs(disp.y)).toBe(0);
-        expect(Math.abs(disp.z)).toBe(0);
-
-        expect(Math.abs(norm.x)).toBe(0);
-        expect(norm.y).toBe(1);
-        expect(Math.abs(norm.z)).toBe(0);
-      }
-    }
-
-    // D. Verify smoothstep continuity and monotonicity in boundary layers
-    // North boundary layer: z in [-1.2, -1.2 + 0.85 = -0.35]
-    let prevDNorth = -1.0;
-    for (let s = 0; s <= 17; s++) {
-      const z = -1.2 + s * 0.05;
-      const d = hydro.getShorelineDamping(0.0, z);
-      expect(d).toBeGreaterThanOrEqual(prevDNorth);
-      expect(d).toBeGreaterThanOrEqual(0.0);
-      expect(d).toBeLessThanOrEqual(1.0);
-      prevDNorth = d;
-    }
-    expect(prevDNorth).toBeCloseTo(1.0, 2);
-
-    // South boundary layer: z in [6.8 - 0.85 = 5.95, 6.8]
-    let prevDSouth = 2.0;
-    for (let s = 0; s <= 17; s++) {
-      const z = 5.95 + s * 0.05;
-      const d = hydro.getShorelineDamping(0.0, z);
-      expect(d).toBeLessThanOrEqual(prevDSouth);
-      expect(d).toBeGreaterThanOrEqual(0.0);
-      expect(d).toBeLessThanOrEqual(1.0);
-      prevDSouth = d;
-    }
-    expect(prevDSouth).toBe(0.0);
-
-    // E. Verify water steps zone: damping drops to 0 at z = -0.6
-    for (let x = 1.0; x <= 3.8; x += 0.4) {
-      const dStepWall = hydro.getShorelineDamping(x, -0.6);
-      expect(dStepWall).toBe(0.0);
-
-      hydro.computeDisplacement(x, -0.6, 1.0, disp);
+    for (let x = quay.stepsX - 1.5; x < quay.stepsX + 1.6; x += 0.4) {
+      expect(hydro.getShorelineDamping(x, stepsEnd)).toBe(0);
+      expect(hydro.getShorelineDamping(x, stepsEnd + 0.425)).toBeCloseTo(0.5, 4);
+      hydro.computeDisplacement(x, stepsEnd, 1, disp);
       expect(Math.abs(disp.y)).toBe(0);
     }
 
@@ -245,8 +181,8 @@ test.describe("Challenger 2 Empirical Stress Test: Hydrodynamic Guarantees & Bou
     // Wall top elevation is Y = 1.0; curb top is Y = 1.275
     // Water base elevation is Y = 0.20
     let maxGlobalElevation = -Infinity;
-    for (let x = -35.0; x <= 27.0; x += 2.0) {
-      for (let z = -1.2; z <= 6.8; z += 0.5) {
+    for (const x of xs) {
+      for (let z = quay.northWater; z <= quay.southWater; z += 0.5) {
         for (const t of [0, 1.0, 5.0, 10.0]) {
           hydro.computeDisplacement(x, z, t, disp);
           const surfaceY = hydro.baseElevation + disp.y;
@@ -271,22 +207,14 @@ test.describe("Challenger 2 Empirical Stress Test: Hydrodynamic Guarantees & Bou
     const hydro = new HydrodynamicRiverSystem();
     const tanKelvin = 0.353553; // tan(arcsin(1/3))
 
-    // Bumboats configured in system:
-    // Boat 1: x = -14.0, z = 2.2
-    // Boat 2: x = -6.0, z = 3.5
-    // Boat 3: x = 12.0, z = 2.4
-    const boats = [
-      { id: "Boat 1", x: -14.0, z: 2.2 },
-      { id: "Boat 2", x: -6.0, z: 3.5 },
-      { id: "Boat 3", x: 12.0, z: 2.4 }
-    ];
-
+    const origins = lighterBerths.map(lighterWakeOrigin);
+    const origin = origins[0];
+    const first = Math.min(...origins.map(p => p.x)), last = Math.max(...origins.map(p => p.x));
     const times = [0.0, 0.5, 1.0, 2.0, 3.5];
 
     // A. Upstream boundary condition: for all x <= boat.x (prior to any vessel wake source)
-    // Upstream of Boat 1 at x <= -14.0: all wake displacements must be strictly 0
-    for (const x of [-35.0, -25.0, -18.0, -14.0]) {
-      for (let z = -1.2; z <= 6.8; z += 1.0) {
+    for (const x of [first - 10, first - 1, first]) {
+      for (let z = quay.northWater; z <= quay.southWater; z += 1) {
         for (const t of times) {
           const wake = hydro.getKelvinWakeDisplacement(x, z, t);
           expect(wake).toBe(0.0);
@@ -295,20 +223,18 @@ test.describe("Challenger 2 Empirical Stress Test: Hydrodynamic Guarantees & Bou
     }
 
     // B. Universal Kelvin wedge envelope boundary:
-    // For Boat 1 (isolated upstream of Boat 2, x in [-14, -7]):
-    // Half-width boundary is: dx * tanKelvin + halfHull + 0.6 = dx * tanKelvin + 1.4
     const dxBoat1 = [1.0, 2.5, 4.0, 6.0];
     for (const dx of dxBoat1) {
-      const x = -14.0 + dx;
-      const wedgeHalfWidth = dx * tanKelvin + 0.8;
+      const x = origin.x + dx;
+      const wedgeHalfWidth = dx * tanKelvin + lighterBerths[0].beam / 2;
       const outerBoundary = wedgeHalfWidth + 0.6;
 
       // Points outside envelope: wake must be strictly 0
       const outsideOffsets = [outerBoundary + 0.1, outerBoundary + 1.0, outerBoundary + 2.5];
       for (const offset of outsideOffsets) {
         for (const t of times) {
-          const wakeNorth = hydro.getKelvinWakeDisplacement(x, 2.2 - offset, t);
-          const wakeSouth = hydro.getKelvinWakeDisplacement(x, 2.2 + offset, t);
+          const wakeNorth = hydro.getKelvinWakeDisplacement(x, origin.z - offset, t);
+          const wakeSouth = hydro.getKelvinWakeDisplacement(x, origin.z + offset, t);
           expect(wakeNorth).toBe(0.0);
           expect(wakeSouth).toBe(0.0);
         }
@@ -317,8 +243,8 @@ test.describe("Challenger 2 Empirical Stress Test: Hydrodynamic Guarantees & Bou
       // C. Constructive interference at the caustic cusp line:
       // The cusp line is at |dzRel| = dx * tanKelvin.
       // Compare amplitude at cusp line vs near-boundary point.
-      const zCusp = 2.2 + dx * tanKelvin;
-      const zNearBoundary = 2.2 + outerBoundary - 0.05;
+      const zCusp = origin.z + dx * tanKelvin;
+      const zNearBoundary = origin.z + outerBoundary - 0.05;
 
       let maxCuspAmp = 0;
       let maxBoundaryAmp = 0;
@@ -333,10 +259,10 @@ test.describe("Challenger 2 Empirical Stress Test: Hydrodynamic Guarantees & Bou
       expect(maxCuspAmp).toBeGreaterThan(maxBoundaryAmp);
     }
 
-    // D. Far downstream cutoff: beyond x = 12.0 + 18.0 = 30.0, ALL vessel wakes are finished
-    const farDownstreamXs = [30.01, 32.0, 35.0, 50.0];
+    // All wakes decay within 18 metres of their own downstream ends.
+    const farDownstreamXs = [last + 18.01, last + 22, last + 30];
     for (const x of farDownstreamXs) {
-      for (let z = -1.2; z <= 6.8; z += 1.0) {
+      for (let z = quay.northWater; z <= quay.southWater; z += 1) {
         for (const t of times) {
           const wake = hydro.getKelvinWakeDisplacement(x, z, t);
           expect(wake).toBe(0.0);
@@ -344,9 +270,9 @@ test.describe("Challenger 2 Empirical Stress Test: Hydrodynamic Guarantees & Bou
       }
     }
 
-    // E. Wake superposition between Boat 1 and Boat 2 in overlapping wake zone (x in [-6, 4])
+    // Sample the area downstream of the north wharf.
     // Ensure linear superposition is stable and finite with no resonance or NaN
-    const overlapXs = [-5.0, -2.0, 0.0, 2.0, 4.0];
+    const overlapXs = [1, 2, 4, 8, 12].map(dx => origin.x + dx);
     for (const x of overlapXs) {
       for (let z = 0.0; z <= 5.0; z += 0.5) {
         for (const t of times) {
@@ -363,35 +289,16 @@ test.describe("Challenger 2 Empirical Stress Test: Hydrodynamic Guarantees & Bou
   /* ========================================================================= */
   /* 4. Empirical Exploration: Kelvin Wake Cusp vs Dynamic Foam Alignment      */
   /* ========================================================================= */
-  test("C2-4. Empirical inspection: wake displacement caustic vs dynamic foam alignment under vessel yaw", () => {
+  test("C2-4. Current-induced wake displacement and foam share the same cusp", () => {
     const hydro = new HydrodynamicRiverSystem();
-
-    // Boat 1 has yaw = 0.20 rad (~11.46 degrees), Boat 2 has yaw = -0.15 rad
-    // In computeFoam, vessel yaw introduces a lateral skew: - dx * sin(yaw)
-    // While getKelvinWakeDisplacement aligns along the stream direction: dzRel = z - vessel.z
-    // We quantify this empirical offset:
-    const boat1 = { x: -14.0, z: 2.2, yaw: 0.20 };
-    const dx = 8.0;
-    const x = boat1.x + dx;
-
-    const tanKelvin = 0.353553;
-    const wakeCuspZ = boat1.z + dx * tanKelvin;
-    const foamSkew = dx * Math.sin(boat1.yaw);
-    const foamCuspZ = boat1.z + foamSkew + dx * tanKelvin;
-
-    const lateralDisparity = Math.abs(foamCuspZ - wakeCuspZ);
-    // Disparity equals foamSkew = dx * sin(yaw)
-    expect(lateralDisparity).toBeCloseTo(dx * Math.sin(0.20), 3);
-
-    // Verify both wake displacement and foam stay strictly finite and bounded [0, 1]
-    const wakeAtWakeCusp = hydro.getKelvinWakeDisplacement(x, wakeCuspZ, 1.0);
-    const foamAtWakeCusp = hydro.computeFoam(x, wakeCuspZ, 1.0);
-    const foamAtFoamCusp = hydro.computeFoam(x, foamCuspZ, 1.0);
-
-    expect(Number.isFinite(wakeAtWakeCusp)).toBe(true);
-    expect(foamAtWakeCusp).toBeGreaterThanOrEqual(0.0);
-    expect(foamAtWakeCusp).toBeLessThanOrEqual(1.0);
-    expect(foamAtFoamCusp).toBeGreaterThanOrEqual(0.0);
-    expect(foamAtFoamCusp).toBeLessThanOrEqual(1.0);
+    for (const berth of lighterBerths) {
+      const src = lighterWakeOrigin(berth);
+      const x = src.x + 8;
+      const z = src.z + (berth.bank === "north" ? 1 : -1) * 8 / Math.sqrt(8);
+      const foam = hydro.computeFoam(x, z, 1);
+      expect(foam).toBeGreaterThan(hydro.computeFoam(x, z + 0.65, 1));
+      expect(foam).toBeLessThanOrEqual(1);
+      expect(Math.abs(hydro.getKelvinWakeDisplacement(x, z, 1))).toBeGreaterThan(0.001);
+    }
   });
 });

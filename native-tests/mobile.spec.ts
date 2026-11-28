@@ -27,6 +27,8 @@ test("keeps mobile controls usable without horizontal overflow @ios-simulator", 
   expect(metrics.canvasRatio).toBeLessThan(1.9);
   expect(metrics.routeScrollWidth).toBeLessThanOrEqual(metrics.routeClientWidth + 1);
 
+  // The saved HUD publishes a river label before Phaser has loaded its scenes.
+  await expect(page.locator(".loading-layer")).toBeHidden();
   await expect(page.getByLabel("进度").getByText("河岸")).toBeVisible({ timeout: 5000 });
   await page.evaluate(() => {
     window.dispatchEvent(new CustomEvent("lcw:chapter", { detail: "RhythmScene" }));

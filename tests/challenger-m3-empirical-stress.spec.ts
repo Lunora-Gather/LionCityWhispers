@@ -1,3 +1,4 @@
+import { lighterBerths } from "../src/game/three/world/lighterBerths";
 import { expect, test } from "@playwright/test";
 import * as THREE from "three";
 
@@ -117,6 +118,29 @@ test.describe("Empirical Challenger M3: Unified Wind, Buoyancy Drift & Aquatic E
     const env = new World3DEnvironment();
     const dt = 0.016;
 
+    const vessels = (env as any).sampanBoats as THREE.Group[];
+    expect(vessels).toHaveLength(lighterBerths.length);
+    // Verify the actual assembled silhouettes at their berths, including the stern rudder and fenders.
+    for (const [i, hull] of vessels.entries()) {
+      const size = new THREE.Box3().setFromObject(hull, true).getSize(new THREE.Vector3());
+      const berth = lighterBerths[i];
+      expect(size.x).toBeGreaterThan(berth.length - 0.08);
+      expect(size.x).toBeLessThan(berth.length + 0.65);
+      expect(size.z).toBeGreaterThan(berth.beam - 0.12);
+      expect(size.z).toBeLessThan(berth.beam + 0.85);
+    }
+    const lanterns = (env as any).floatingLanterns as THREE.Group[];
+    const pads = (env as any).lotusPads as THREE.Group[];
+    expect(lanterns).toHaveLength(7);
+    expect(pads).toHaveLength(6);
+    for (const [objects, radius] of [[lanterns, 0.5], [pads, 1.0]] as const) {
+      for (const prop of objects) for (const hull of vessels) {
+        const local = hull.worldToLocal(prop.position.clone());
+        const berth = lighterBerths[vessels.indexOf(hull)];
+        expect(Math.abs(local.x) > berth.beam / 2 + radius || Math.abs(local.z) > berth.length / 2 + radius).toBe(true);
+      }
+    }
+
     // Run 1,200 frames (~20 seconds of simulation)
     for (let frame = 0; frame < 1200; frame++) {
       const time = frame * dt;
@@ -124,7 +148,7 @@ test.describe("Empirical Challenger M3: Unified Wind, Buoyancy Drift & Aquatic E
 
       // Verify each bumboat
       const boats = (env as any).sampanBoats;
-      const basePositions = (env as any).bumboatBasePositions;
+      const basePositions = lighterBerths;
       expect(boats.length).toBeGreaterThanOrEqual(3);
 
       for (let i = 0; i < boats.length; i++) {
@@ -132,16 +156,17 @@ test.describe("Empirical Challenger M3: Unified Wind, Buoyancy Drift & Aquatic E
         const base = basePositions[i];
 
         // Surge along stream (+X direction surge bounds)
-        expect(boat.position.x).toBeGreaterThanOrEqual(base.x - 0.05);
-        expect(boat.position.x).toBeLessThanOrEqual(base.x + 0.20);
+        expect(boat.position.x).toBeGreaterThanOrEqual(base.x - 0.07);
+        expect(boat.position.x).toBeLessThanOrEqual(base.x + 0.07);
 
         // Sway transverse bounds
         expect(Math.abs(boat.position.z - base.z)).toBeLessThanOrEqual(0.08);
 
-        // Vertical elevation within water boundary
-        const waterY = getRiverWaveElevation(boat.position.x, boat.position.z, time);
-        expect(boat.position.y).toBeGreaterThanOrEqual(waterY + 0.05);
-        expect(boat.position.y).toBeLessThanOrEqual(waterY + 0.35);
+        // The calm waterline cuts each hull above its keel and below its rail.
+        expect(Math.abs(boat.position.y - env.hydroSystem.baseElevation)).toBeLessThan(0.12);
+        expect(boat.position.y - base.draft).toBeLessThan(env.hydroSystem.baseElevation);
+        expect(boat.position.y + base.freeboard).toBeGreaterThan(env.hydroSystem.baseElevation);
+        expect(Math.abs(boat.rotation.y - base.yaw)).toBeLessThanOrEqual(0.0081);
 
         // Pitch and roll angular bounds
         expect(Math.abs(boat.rotation.x)).toBeLessThanOrEqual(0.18); // <= ~10 deg

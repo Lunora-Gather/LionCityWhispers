@@ -1,3 +1,5 @@
+import { lighterBerths, lighterWakeOrigin } from "../src/game/three/world/lighterBerths";
+import { quay, bridge, portalHalfSpacing, riverCenterZ } from "../src/game/three/world/riverfrontLayout";
 import { expect, test } from "./safari";
 import * as THREE from "three";
 import { HydrodynamicRiverSystem, World3DHydrodynamics, WaterSurfaceSample } from "../src/game/three/world/World3DHydrodynamics";
@@ -11,7 +13,7 @@ test.describe("Hydrodynamic River System & Gerstner Wave Dynamics Stress Tests",
     // A. Check bounds, continuity, and absence of NaN over a wide spatial and temporal grid
     const timeMilestones = [0, 0.01, 0.5, 1.0, 5.0, 25.0, 100.0, 333.33, 500.0, 1000.0];
     const xCoords = [-30, -20, -10, -5, 0, 5, 10, 20, 25];
-    const zCoords = [-1.0, 0.0, 1.0, 2.5, 3.5, 5.0, 6.0];
+    const zCoords = [quay.northWater, 0, 3.5, riverCenterZ - 5, riverCenterZ, riverCenterZ + 5, quay.southWater - 0.5];
 
     let minDy = Infinity;
     let maxDy = -Infinity;
@@ -51,7 +53,7 @@ test.describe("Hydrodynamic River System & Gerstner Wave Dynamics Stress Tests",
     expect(maxDx).toBeGreaterThan(0.01);
     expect(maxDz).toBeGreaterThan(0.005);
 
-    // B. Verify trochoidal particle orbit in undisturbed fairway (x = 10, z = 2.5) over a full cycle
+    // B. Verify trochoidal particle orbit in undisturbed fairway over a full cycle
     // In deep/intermediate water, Gerstner water particles follow circular trajectories:
     // When cos(phi) = 1 (wave peak), sin(phi) = 0.
     // When cos(phi) = 0 (zero crossing), sin(phi) = +/-1.
@@ -59,7 +61,7 @@ test.describe("Hydrodynamic River System & Gerstner Wave Dynamics Stress Tests",
     let maxOrbitDist = 0;
     for (let step = 0; step < 200; step++) {
       const t = step * sampleDt;
-      hydro.computeDisplacement(10, 2.5, t, disp);
+      hydro.computeDisplacement(10, riverCenterZ, t, disp);
       const horizDist = Math.hypot(disp.x, disp.z);
       if (horizDist > maxOrbitDist) maxOrbitDist = horizDist;
     }
@@ -69,20 +71,18 @@ test.describe("Hydrodynamic River System & Gerstner Wave Dynamics Stress Tests",
   test("2. Directional shear velocity gradient: fairway velocity vs wall friction damping", () => {
     const hydro = new HydrodynamicRiverSystem();
 
-    // Fairway centerline is at z = 2.5m
-    const vFairway = hydro.getShearVelocity(2.5);
+    const vFairway = hydro.getShearVelocity(riverCenterZ);
     expect(vFairway).toBeCloseTo(1.20, 2);
 
-    // Retaining walls at z = -1.2m and z = 6.8m (distance from center = 3.7 to 4.3m)
-    const vNorthWall = hydro.getShearVelocity(-1.2);
-    const vSouthWall = hydro.getShearVelocity(6.8);
+    const vNorthWall = hydro.getShearVelocity(quay.northWater);
+    const vSouthWall = hydro.getShearVelocity(quay.southWater);
 
     expect(vNorthWall).toBeCloseTo(0.18, 1);
     expect(vSouthWall).toBeCloseTo(0.18, 1);
 
     // Monotonic boundary layer profile: velocity decreases smoothly from center toward walls
     let prevV = vFairway;
-    for (let z = 2.5; z <= 6.8; z += 0.5) {
+    for (let z = riverCenterZ; z <= quay.southWater; z += 0.5) {
       const v = hydro.getShearVelocity(z);
       expect(v).toBeLessThanOrEqual(prevV + 1e-6);
       expect(v).toBeGreaterThanOrEqual(0.18 - 1e-6);
@@ -90,41 +90,36 @@ test.describe("Hydrodynamic River System & Gerstner Wave Dynamics Stress Tests",
     }
 
     // computeVelocity delegates to getShearVelocity
-    expect(hydro.computeVelocity(0, 2.5)).toBe(vFairway);
+    expect(hydro.computeVelocity(0, riverCenterZ)).toBe(vFairway);
   });
 
   test("3. Cavenagh Bridge pier stagnation head and downstream vortex shedding", () => {
     const hydro = new HydrodynamicRiverSystem();
 
-    // Pier 1 is at x = 0.0, z = 0.6
-    // Upstream stagnation head (x < 0): water piles up against the pier face
-    const upstreamElev = hydro.getPierDisplacement(-0.2, 0.6, 1.0);
-    expect(upstreamElev).toBeGreaterThan(0.02); // Stagnation pile-up > 2cm
-
-    // Far upstream (x = -10): stagnation head decays to near zero
-    const farUpstreamElev = hydro.getPierDisplacement(-10.0, 0.6, 1.0);
-    expect(farUpstreamElev).toBeCloseTo(0.0, 3);
-
-    // Downstream (x = 2.0, z = 0.6): periodic vortex shedding with oscillating sign
-    let hasPositive = false;
-    let hasNegative = false;
-    for (let t = 0; t < 20; t += 0.5) {
-      const disp = hydro.getPierDisplacement(2.0, 0.6, t);
-      if (disp > 0.005) hasPositive = true;
-      if (disp < -0.005) hasNegative = true;
+    const westernPierX = bridge.x - portalHalfSpacing;
+    for (const pierX of [westernPierX, bridge.x + portalHalfSpacing]) {
+      for (const pierZ of [quay.northWater + 0.75, quay.southWater - 0.75]) {
+        const upstreamElev = hydro.getPierDisplacement(pierX - 0.5, pierZ, 1);
+        const stagnationHead = hydro.getShearVelocity(pierZ) ** 2 / (2 * hydro.gravity);
+        expect(upstreamElev).toBeGreaterThan(stagnationHead * 0.8);
+        expect(hydro.getPierDisplacement(westernPierX - 10, pierZ, 1)).toBeCloseTo(0, 4);
+        let hasPositive = false, hasNegative = false;
+        for (let t = 0; t < 80; t += 0.5) {
+          const disp = hydro.getPierDisplacement(pierX + 2, pierZ, t);
+          if (disp > 0.005) hasPositive = true;
+          if (disp < -0.005) hasNegative = true;
+        }
+        expect(hasPositive).toBe(true);
+        expect(hasNegative).toBe(true);
+      }
     }
-    expect(hasPositive).toBe(true);
-    expect(hasNegative).toBe(true);
   });
 
   test("4. Bumboat Lord Kelvin wakes: universal 19.47-degree V-envelope interference", () => {
     const hydro = new HydrodynamicRiverSystem();
 
-    // Boat 2 is at x = -6.0, z = 3.5, yaw = -0.15
-    // Universal Kelvin wedge angle theta_K = arcsin(1/3) ≈ 19.471° => tan(theta_K) ≈ 0.35355
     const dx = 8.0;
-    const boatX = -6.0;
-    const boatZ = 3.5;
+    const { x: boatX, z: boatZ } = lighterWakeOrigin(lighterBerths[0]);
     const tanKelvin = 0.353553;
     const xDownstream = boatX + dx;
 
@@ -140,8 +135,8 @@ test.describe("Hydrodynamic River System & Gerstner Wave Dynamics Stress Tests",
     const zOutside = boatZ + 8.0;
     const wakeOutside = hydro.getKelvinWakeDisplacement(xDownstream, zOutside, 1.0);
 
-    // Upstream of all vessels (x = -18.0, upstream of boat 1 at x = -14.0): wake must be strictly zero
-    const wakeUpstream = hydro.getKelvinWakeDisplacement(-18.0, boatZ, 1.0);
+    // The upstream hull end has no trailing wake.
+    const wakeUpstream = hydro.getKelvinWakeDisplacement(boatX - lighterBerths[0].length, boatZ, 1.0);
 
     expect(maxWakeAtCusp).toBeGreaterThan(0.01);
     expect(Math.abs(wakeOutside)).toBe(0.0);
@@ -151,27 +146,27 @@ test.describe("Hydrodynamic River System & Gerstner Wave Dynamics Stress Tests",
   test("5. Shoreline smoothstep damping and dynamic foam generation", () => {
     const hydro = new HydrodynamicRiverSystem();
 
-    // Shoreline damping D_shore at the north wall (z = -1.2) must be strictly 0
-    const dampingAtWall = hydro.getShorelineDamping(0, -1.2);
+    // Shoreline damping D_shore at the north wall must be strictly 0
+    const dampingAtWall = hydro.getShorelineDamping(0, quay.northWater);
     expect(dampingAtWall).toBe(0.0);
 
-    // In the central fairway (x = 0, z = 2.5), distance to both walls is 3.7m > 0.85m => damping is exactly 1.0
-    const dampingInFairway = hydro.getShorelineDamping(0, 2.5);
+    // In the central fairway, distance to both walls exceeds 0.85m => damping is exactly 1.0
+    const dampingInFairway = hydro.getShorelineDamping(0, riverCenterZ);
     expect(dampingInFairway).toBe(1.0);
 
     // Damping transitions smoothly in [0, 1] without overshoot
-    for (let z = -1.2; z <= 2.5; z += 0.2) {
+    for (let z = quay.northWater; z <= riverCenterZ; z += 0.2) {
       const d = hydro.getShorelineDamping(0, z);
       expect(d).toBeGreaterThanOrEqual(0.0);
       expect(d).toBeLessThanOrEqual(1.0);
     }
 
     // Dynamic foam factor in [0, 1]
-    const foamWall = hydro.computeFoam(0, -1.1, 1.0);
+    const foamWall = hydro.computeFoam(0, quay.northWater + 0.1, 1.0);
     expect(foamWall).toBeGreaterThan(0.0);
     expect(foamWall).toBeLessThanOrEqual(1.0);
 
-    const foamFairway = hydro.computeFoam(0, 2.5, 1.0);
+    const foamFairway = hydro.computeFoam(0, riverCenterZ, 1.0);
     expect(foamFairway).toBeGreaterThanOrEqual(0.0);
     expect(foamFairway).toBeLessThanOrEqual(1.0);
   });
@@ -189,8 +184,8 @@ test.describe("Hydrodynamic River System & Gerstner Wave Dynamics Stress Tests",
     // Beer-Lambert depth color gradient:
     // Shallow water (depth = 0.15m) -> cyan tint
     const shallowColor = hydro.computeDepthColor(0.15);
-    // Deep fairway water (depth = 0.70m) -> deep emerald tint
-    const deepColor = hydro.computeDepthColor(0.70);
+    // Deep fairway water approaches emerald.
+    const deepColor = hydro.computeDepthColor(hydro.waterDepth);
 
     expect(shallowColor.r).toBeGreaterThan(deepColor.r);
     expect(shallowColor.g).toBeGreaterThan(deepColor.g);
@@ -208,7 +203,7 @@ test.describe("Hydrodynamic River System & Gerstner Wave Dynamics Stress Tests",
       normalZ: 0,
       foam: 0,
       currentVx: 0,
-      depth: 0.65
+      depth: hydro.waterDepth
     };
     const scratchDisp = new THREE.Vector3();
     const scratchNormal = new THREE.Vector3();
@@ -224,8 +219,8 @@ test.describe("Hydrodynamic River System & Gerstner Wave Dynamics Stress Tests",
       // Sample key coordinates
       hydro.computeDisplacement(-4.0, 2.5, time, scratchDisp);
       hydro.computeSurfaceNormal(-4.0, 2.5, time, scratchNormal);
-      hydro.computeDepthColor(0.65, scratchColor);
-      hydro.sampleSurface(-14.0, 2.2, time, scratchSample);
+      hydro.computeDepthColor(hydro.waterDepth, scratchColor);
+      hydro.sampleSurface(lighterBerths[0].x, lighterBerths[0].z, time, scratchSample);
 
       if (frame % 500 === 0) {
         expect(Number.isFinite(scratchSample.x)).toBe(true);

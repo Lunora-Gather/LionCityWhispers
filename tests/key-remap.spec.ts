@@ -89,6 +89,8 @@ test("uses custom rhythm lane bindings during the ritual", async ({ page }) => {
 
   await page.goto("/");
   await expect(page.locator("canvas")).toBeVisible();
+  // The saved HUD publishes a river label before Phaser has loaded its scenes.
+  await expect(page.locator(".loading-layer")).toBeHidden();
   await expect(page.getByLabel("进度").getByText("河岸")).toBeVisible();
   await page.evaluate(() => {
     window.dispatchEvent(new CustomEvent("lcw:chapter", { detail: "RhythmScene" }));

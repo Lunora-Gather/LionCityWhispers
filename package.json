@@ -13,6 +13,7 @@
     "build:pages": "node scripts/build-pages.mjs",
     "start": "next start -H 127.0.0.1 -p 3019",
     "test": "playwright test -c native.config.ts --grep-invert @ios-simulator",
+    "test:webkit": "playwright test -c webkit.config.ts",
     "test:ci": "npm test -- --reporter=line"
   },
   "dependencies": {

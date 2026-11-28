@@ -38,6 +38,7 @@ test("shows a paused rite state while settings are open in rhythm mode", async (
   test.slow();
   await page.goto("/");
   await expect(page.locator("canvas")).toBeVisible();
+  await expect(page.locator(".loading-layer")).toBeHidden();
   await expect(page.getByLabel("进度").getByText("河岸")).toBeVisible({ timeout: 15000 });
   await openChapter(page, "RhythmScene", "仪式");
 

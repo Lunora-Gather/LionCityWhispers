@@ -1,4 +1,5 @@
 import { test } from "./safari";
+import { bridge, bridgeDeckHeight, riverCenterZ } from "../src/game/three/world/riverfrontLayout";
 import { join } from "node:path";
 
 test("captures milestone showcase screenshots", async ({ page }, testInfo) => {
@@ -22,8 +23,8 @@ test("captures milestone showcase screenshots", async ({ page }, testInfo) => {
         lcw.camController.update = () => {};
       }
       lcw.player.root.visible = true;
-      lcw.player.position.set(-7.4, 1.48, -0.35);
-      lcw.player.root.position.set(-7.4, 1.48, -0.35);
+      lcw.player.position.set(-7.4, 1, -1.75);
+      lcw.player.root.position.copy(lcw.player.position);
       lcw.player.root.rotation.y = 0.45;
       lcw.camera.position.set(-4.0, 2.85, 0.2);
       lcw.camera.lookAt(-7.6, 0.95, 2.5);
@@ -41,7 +42,7 @@ test("captures milestone showcase screenshots", async ({ page }, testInfo) => {
         lcw.camController.update = () => {};
       }
       lcw.player.root.visible = false;
-      lcw.player.position.set(-20.0, 1.0, 10.0); // Move away from triggers
+      lcw.player.position.set(-35, 1, -13); // Move away from triggers
       lcw.camera.position.set(-4.4, 2.35, 6.7);
       lcw.camera.lookAt(-6.0, 0.85, 3.5);
     }
@@ -54,9 +55,9 @@ test("captures milestone showcase screenshots", async ({ page }, testInfo) => {
     const lcw = (window as any).__lcwWorld3D;
     if (lcw) {
       lcw.player.root.visible = false;
-      lcw.player.position.set(-20.0, 1.0, 10.0);
-      lcw.camera.position.set(-4.8, 3.4, -1.6);
-      lcw.camera.lookAt(-6.2, 2.95, -8.0);
+      lcw.player.position.set(-35, 1, -13);
+      lcw.camera.position.set(-4.8, 3.3, -4.1);
+      lcw.camera.lookAt(-6, 2.6, -10.9);
     }
   });
   await page.waitForTimeout(600);
@@ -67,9 +68,9 @@ test("captures milestone showcase screenshots", async ({ page }, testInfo) => {
     const lcw = (window as any).__lcwWorld3D;
     if (lcw) {
       lcw.player.root.visible = false;
-      lcw.player.position.set(-20.0, 1.0, 10.0);
-      lcw.camera.position.set(5.4, 4.8, -3.2);
-      lcw.camera.lookAt(-1.2, 4.6, -18.0);
+      lcw.player.position.set(-35, 1, -13);
+      lcw.camera.position.set(4.4, 4.8, -9.2);
+      lcw.camera.lookAt(-2.2, 4.6, -24);
     }
   });
   await page.waitForTimeout(600);
@@ -80,9 +81,9 @@ test("captures milestone showcase screenshots", async ({ page }, testInfo) => {
     const lcw = (window as any).__lcwWorld3D;
     if (lcw) {
       lcw.player.root.visible = false;
-      lcw.player.position.set(-20.0, 1.0, 10.0);
-      lcw.camera.position.set(8.8, 5.0, 0.2);
-      lcw.camera.lookAt(15.6, 4.35, -9.8);
+      lcw.player.position.set(-35, 1, -13);
+      lcw.camera.position.set(8.4, 5.9, 2.4);
+      lcw.camera.lookAt(15.6, 5.15, -9.8);
     }
   });
   await page.waitForTimeout(600);
@@ -93,27 +94,27 @@ test("captures milestone showcase screenshots", async ({ page }, testInfo) => {
     const lcw = (window as any).__lcwWorld3D;
     if (lcw) {
       lcw.player.root.visible = false;
-      lcw.player.position.set(10.0, 1.0, 10.0);
-      lcw.camera.position.set(-18.5, 5.6, 5.8);
-      lcw.camera.lookAt(-20.0, 5.2, -14.0);
+      lcw.player.position.set(-35, 1, -13);
+      lcw.camera.position.set(-21, 5.6, 0.8);
+      lcw.camera.lookAt(-22.5, 5.2, -19.0);
     }
   });
   await page.waitForTimeout(600);
   await page.screenshot({ path: join(artifactDir, "preview-colonial-museum.png") });
 
-  // 2. Artisan Figurine Locomotion: 3-Segment Articulated Kinematics & Ripples
-  await page.evaluate(() => {
+  // The figure stands on the cambered bridge deck at midspan.
+  await page.evaluate(({ x, y, z }) => {
     const lcw = (window as any).__lcwWorld3D;
     if (lcw?.player) {
       lcw.player.root.visible = true;
       lcw.player.targetPosition = null;
-      lcw.player.position.set(0.0, 1.48, 2.5);
-      lcw.player.root.position.set(0.0, 1.48, 2.5);
+      lcw.player.position.set(x, y, z);
+      lcw.player.root.position.copy(lcw.player.position);
       lcw.player.root.rotation.y = 0.22;
-      lcw.camera.position.set(0.85, 2.85, 6.55);
-      lcw.camera.lookAt(0.0, 2.62, 2.5);
+      lcw.camera.position.set(x + 0.85, y + 1.37, z + 4.05);
+      lcw.camera.lookAt(x, y + 1.14, z);
     }
-  });
+  }, { x: bridge.x, y: bridgeDeckHeight(riverCenterZ), z: riverCenterZ });
   await page.waitForTimeout(600);
   await page.screenshot({ path: join(artifactDir, "preview-r2-artisan-locomotion.png") });
 
@@ -138,7 +139,7 @@ test("captures milestone showcase screenshots", async ({ page }, testInfo) => {
       }
       if (lcw.player) {
         lcw.player.root.visible = true;
-        lcw.player.position.set(-6.0, 1.0, 0.0);
+        lcw.player.position.set(-12, 1, -3.6);
       }
     }
   });
@@ -157,8 +158,9 @@ test("captures milestone showcase screenshots", async ({ page }, testInfo) => {
     if (lcw) {
       lcw.camController.update = () => {};
       lcw.player.root.visible = false;
-      lcw.camera.position.set(4.1, 2.35, 11.4);
-      lcw.camera.lookAt(6.2, 1.85, 14.0);
+      const tea = lcw.env.landmarks.find((site: { id: string }) => site.id === "hop-hing").position;
+      lcw.camera.position.set(tea.x - 2.1, 2.35, tea.z - 2.6);
+      lcw.camera.lookAt(tea.x, 1.85, tea.z);
     }
   });
   await page.waitForTimeout(600);
@@ -167,8 +169,9 @@ test("captures milestone showcase screenshots", async ({ page }, testInfo) => {
   await page.evaluate(() => {
     const lcw = (window as any).__lcwWorld3D;
     if (lcw) {
-      lcw.camera.position.set(0.1, 2.65, 1.8);
-      lcw.camera.lookAt(0.0, 2.15, -1.8);
+      const pier = lcw.env.landmarks.find((site: { id: string }) => site.id === "boatman").position;
+      lcw.camera.position.set(pier.x + 2.7, 2.7, pier.z + 4.5);
+      lcw.camera.lookAt(pier.x, 2.4, pier.z);
     }
   });
   await page.waitForTimeout(600);
@@ -177,8 +180,8 @@ test("captures milestone showcase screenshots", async ({ page }, testInfo) => {
   await page.evaluate(() => {
     const lcw = (window as any).__lcwWorld3D;
     if (lcw) {
-      lcw.camera.position.set(-15.1, 2.65, -3.5);
-      lcw.camera.lookAt(-16.0, 2.45, -7.0);
+      lcw.camera.position.set(-15.1, 2.55, -4.8);
+      lcw.camera.lookAt(-16, 2.25, -8.3);
     }
   });
   await page.waitForTimeout(600);

@@ -9,6 +9,11 @@ const imageAssets = [
   "/assets/images/world-cinematic-v3.webp",
   "/assets/images/museum-gallery.webp",
   "/assets/images/artifact-sheet.webp",
+  "/assets/materials/portrait-adult.webp",
+  "/assets/materials/portrait-curator.webp",
+  "/assets/materials/portrait-elder.webp",
+  "/assets/materials/quay-bark-color.webp",
+  "/assets/materials/quay-bark-normal.webp",
   "/assets/images/curator-lin.webp"
 ];
 

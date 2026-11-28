@@ -1,4 +1,4 @@
-import { inflateSync } from "node:zlib";
+import sharp from "sharp";
 import { expect, type Page, test } from "./safari";
 import { openScene, seedCompletedSave } from "./helpers";
 
@@ -12,26 +12,10 @@ type Rect = {
 };
 
 async function screenshotVisualStats(page: Page) {
-  const dataUrl = await page.locator("canvas").evaluate((node) => {
-    if (!(node instanceof HTMLCanvasElement) || node.width === 0 || node.height === 0) {
-      return null;
-    }
-    const style = window.getComputedStyle(node);
-    if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) {
-      return null;
-    }
-    return node.toDataURL("image/png");
-  });
-  if (!dataUrl || !dataUrl.startsWith("data:image/png;base64,")) {
-    return {
-      colorfulRatio: 0,
-      luminanceSpread: 0,
-      nonTransparent: 0,
-      uniqueColors: 0
-    };
-  }
-  const image = Buffer.from(dataUrl.slice("data:image/png;base64,".length), "base64");
-  const pixels = readPngPixels(image);
+  const canvas = page.locator(".game-host canvas");
+  const image = await canvas.screenshot();
+  const { data, info } = await sharp(image).toColourspace("srgb").ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const pixels = { data, width: info.width, height: info.height };
   const colors = new Set<string>();
   let nonTransparent = 0;
   let colorful = 0;
@@ -66,92 +50,6 @@ async function screenshotVisualStats(page: Page) {
     nonTransparent,
     uniqueColors: colors.size
   };
-}
-
-function readPngPixels(image: Buffer) {
-  const pngSignature = "89504e470d0a1a0a";
-  if (image.subarray(0, 8).toString("hex") !== pngSignature) {
-    throw new Error("Screenshot is not a PNG");
-  }
-
-  let offset = 8;
-  let width = 0;
-  let height = 0;
-  let colorType = 0;
-  const idat: Buffer[] = [];
-  while (offset < image.length) {
-    const length = image.readUInt32BE(offset);
-    const type = image.subarray(offset + 4, offset + 8).toString("ascii");
-    const data = image.subarray(offset + 8, offset + 8 + length);
-    offset += 12 + length;
-    if (type === "IHDR") {
-      width = data.readUInt32BE(0);
-      height = data.readUInt32BE(4);
-      const bitDepth = data[8];
-      colorType = data[9];
-      if (bitDepth !== 8 || (colorType !== 2 && colorType !== 6)) {
-        throw new Error(`Unsupported PNG format ${bitDepth}/${colorType}`);
-      }
-    } else if (type === "IDAT") {
-      idat.push(Buffer.from(data));
-    } else if (type === "IEND") {
-      break;
-    }
-  }
-
-  const channels = colorType === 6 ? 4 : 3;
-  const scanline = width * channels;
-  const raw = inflateSync(Buffer.concat(idat));
-  const rgba = Buffer.alloc(width * height * 4);
-  let rawOffset = 0;
-  let previous = Buffer.alloc(scanline);
-  for (let y = 0; y < height; y += 1) {
-    const filter = raw[rawOffset];
-    rawOffset += 1;
-    const current = Buffer.from(raw.subarray(rawOffset, rawOffset + scanline));
-    rawOffset += scanline;
-    unfilterPngRow(current, previous, channels, filter);
-    for (let x = 0; x < width; x += 1) {
-      const sourceIndex = x * channels;
-      const targetIndex = (y * width + x) * 4;
-      rgba[targetIndex] = current[sourceIndex];
-      rgba[targetIndex + 1] = current[sourceIndex + 1];
-      rgba[targetIndex + 2] = current[sourceIndex + 2];
-      rgba[targetIndex + 3] = channels === 4 ? current[sourceIndex + 3] : 255;
-    }
-    previous = current;
-  }
-  return { data: rgba, height, width };
-}
-
-function unfilterPngRow(row: Buffer, previous: Buffer, bytesPerPixel: number, filter: number) {
-  for (let index = 0; index < row.length; index += 1) {
-    const left = index >= bytesPerPixel ? row[index - bytesPerPixel] : 0;
-    const up = previous[index] ?? 0;
-    const upLeft = index >= bytesPerPixel ? previous[index - bytesPerPixel] : 0;
-    if (filter === 1) {
-      row[index] = (row[index] + left) & 0xff;
-    } else if (filter === 2) {
-      row[index] = (row[index] + up) & 0xff;
-    } else if (filter === 3) {
-      row[index] = (row[index] + Math.floor((left + up) / 2)) & 0xff;
-    } else if (filter === 4) {
-      row[index] = (row[index] + paeth(left, up, upLeft)) & 0xff;
-    } else if (filter !== 0) {
-      throw new Error(`Unsupported PNG filter ${filter}`);
-    }
-  }
-}
-
-function paeth(left: number, up: number, upLeft: number) {
-  const estimate = left + up - upLeft;
-  const leftDistance = Math.abs(estimate - left);
-  const upDistance = Math.abs(estimate - up);
-  const upLeftDistance = Math.abs(estimate - upLeft);
-  if (leftDistance <= upDistance && leftDistance <= upLeftDistance) {
-    return left;
-  }
-  return upDistance <= upLeftDistance ? up : upLeft;
 }
 
 test("keeps the first world screen readable on desktop", async ({ page }) => {
@@ -273,20 +171,32 @@ test("keeps key canvas scenes visually nonblank", async ({ page }) => {
     if (scene[0] !== "WorldScene") {
       await openScene(page, scene[0], scene[1]);
     }
-    await expect.poll(async () => {
-      const stats = await screenshotVisualStats(page);
-      return {
-        nonTransparentOk: stats.nonTransparent > 2000,
-        uniqueColorsOk: stats.uniqueColors > 24,
-        luminanceSpreadOk: stats.luminanceSpread > 35,
-        colorfulRatioOk: stats.colorfulRatio > 0.02,
-        stats
-      };
-    }, { message: scene[1], timeout: 10_000 }).toMatchObject({
-      nonTransparentOk: true,
-      uniqueColorsOk: true,
-      luminanceSpreadOk: true,
-      colorfulRatioOk: true
+    // Sample Safari's composited frame with the HUD hidden so overlays cannot
+    // make an empty game canvas pass the color checks.
+    await page.evaluate(() => {
+      const style = document.createElement("style");
+      style.id = "capture-game-canvas";
+      style.textContent = "body * {visibility:hidden !important} .game-host canvas {visibility:visible !important}";
+      document.head.append(style);
     });
+    try {
+      await expect.poll(async () => {
+        const stats = await screenshotVisualStats(page);
+        return {
+          nonTransparentOk: stats.nonTransparent > 2000,
+          uniqueColorsOk: stats.uniqueColors > 24,
+          luminanceSpreadOk: stats.luminanceSpread > 35,
+          colorfulRatioOk: stats.colorfulRatio > 0.02,
+          stats
+        };
+      }, { message: scene[1], timeout: 10_000 }).toMatchObject({
+        nonTransparentOk: true,
+        uniqueColorsOk: true,
+        luminanceSpreadOk: true,
+        colorfulRatioOk: true
+      });
+    } finally {
+      await page.evaluate(() => document.getElementById("capture-game-canvas")?.remove());
+    }
   }
 });

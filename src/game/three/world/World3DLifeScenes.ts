@@ -1,4 +1,14 @@
+import { batchRigidParts } from "./batchArchitecture";
+import { clothMaterial } from "./garment";
+import {
+  addPorterVest, addRolledShorts, addSeatedTrousers, addTuckedWaist,
+  addWorkTowel, blendDeltoidNormals, makeGuestSleeve, makeTeaShirt,
+} from "./lifeClothing";
+import { createHumanHand } from "./humanHand";
+import { createHumanPortrait, PortraitGaze } from "./humanPortrait";
+import { quay, visits } from "./riverfrontLayout";
 import * as THREE from "three";
+import { getSurfaceFinish } from "../surfaceFinish";
 import { getRiverWaveElevation } from "./World3DEnvironment";
 import {
   getBatikFabricTexture,
@@ -8,6 +18,39 @@ import {
   getWoodPlankTexture,
   getWovenBambooTexture,
 } from "./World3DTextures";
+
+// Angles are set once, in the local frame of the wrist or the prop. The
+// transverse axis runs along a cylindrical handle, with +Z pointing into it.
+function setHandAxes(hand: THREE.Object3D, across: THREE.Vector3, palm: THREE.Vector3) {
+  palm.normalize();
+  const up = new THREE.Vector3().crossVectors(palm, across).normalize();
+  hand.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(across, up, palm));
+}
+
+function restingTeaArm(skin: THREE.MeshStandardMaterial, elbow: THREE.Vector3, wrist: THREE.Vector3,
+  palm: THREE.Vector3, turn = 0) {
+  const frame = new THREE.Group();
+  frame.position.copy(wrist);
+  setHandAxes(frame, new THREE.Vector3(-1,0,0), palm);
+  frame.rotateY(turn);
+  frame.add(createHumanHand(skin, -1, "resting", undefined, frame.worldToLocal(elbow.clone())));
+  return frame;
+}
+
+function teaForearm(skin: THREE.MeshStandardMaterial, elbow: THREE.Vector3, wrist: THREE.Vector3) {
+  const axis = wrist.clone().sub(elbow);
+  const length = axis.length();
+  const profile = [
+    [-0.085, 0.017], [-0.02, 0.037], [0.09, 0.041], [0.23, 0.044],
+    [0.42, 0.040], [0.62, 0.034], [0.81, 0.028], [0.95, 0.025], [1.015, 0.021],
+  ];
+  const mesh = new THREE.Mesh(new THREE.LatheGeometry(
+    profile.slice().reverse().map(([t, radius]) => new THREE.Vector2(radius, -t * length)), 20), skin);
+  mesh.position.copy(elbow);
+  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), axis.normalize());
+  mesh.castShadow = mesh.receiveShadow = true;
+  return mesh;
+}
 
 export interface LifeScenesLifecycle {
   update(time: number, delta: number): void;
@@ -34,6 +77,8 @@ export interface Coolie1Rig {
   headGroup: THREE.Group;
   leftArm: THREE.Group;
   rightArm: THREE.Group;
+  rightElbow: THREE.Group;
+  rightHand: THREE.Group;
   poleRig: THREE.Group;
   bambooPole: THREE.Mesh;
   frontHanger: THREE.Group;
@@ -49,10 +94,18 @@ export interface Coolie2Rig {
   hips: THREE.Group;
   leftLeg: THREE.Group;
   rightLeg: THREE.Group;
+  leftKnee: THREE.Group;
+  rightKnee: THREE.Group;
+  leftFoot: THREE.Mesh;
+  rightFoot: THREE.Mesh;
   torsoGroup: THREE.Group;
   headGroup: THREE.Group;
   leftArm: THREE.Group;
   rightArm: THREE.Group;
+  leftElbow: THREE.Group;
+  rightElbow: THREE.Group;
+  leftHand: THREE.Group;
+  rightHand: THREE.Group;
   crateMesh: THREE.Group;
   shadowDecal: THREE.Mesh;
 }
@@ -82,6 +135,22 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
   /* Feature 8: Tea Guests Rigs & State                                        */
   /* ------------------------------------------------------------------------- */
   private guest1ShoulderPivot!: THREE.Group;
+  private guest1Cup = new THREE.Group();
+  private readonly guest1Gaze = new PortraitGaze();
+  private readonly guest2Gaze = new PortraitGaze();
+  private readonly cupRimWorld = new THREE.Vector3();
+  private readonly faceTargetWorld = new THREE.Vector3();
+  private readonly cupOffset = new THREE.Vector3();
+  private readonly poleWrist = new THREE.Vector3();
+  private readonly gripHands: THREE.Mesh[] = [];
+  private readonly crateLoops: THREE.Mesh[] = [];
+  private armReach = new THREE.Vector3();
+  private elbowDirection = new THREE.Vector3();
+  private armNormal = new THREE.Vector3();
+  private armForward = new THREE.Vector3();
+  private armFrame = new THREE.Matrix4();
+  private toTorso = new THREE.Quaternion();
+  private handleTarget = new THREE.Vector3();
   private guest1ElbowPivot!: THREE.Group;
   private guest1Head!: THREE.Group;
   private guest1Torso!: THREE.Mesh;
@@ -191,131 +260,34 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
   constructor() {
     this.root.name = "World3DLifeScenes";
     this.root.add(this.teaGuestsScene);
+    this.cooliesScene.position.set(9.2, 1, -2.25);
     this.root.add(this.cooliesScene);
     this.root.add(this.wildlifeScene);
 
     this.buildTeaGuestsScene();
     this.buildCooliesScene();
     this.buildWildlifeScene();
+    this.batchCharacters();
     this.initRipplePool();
   }
 
-  /* ========================================================================= */
-  /* 0.5 Organic Anatomical Torso & Cranium Sculpting Helpers                  */
-  /* ========================================================================= */
-  private createAnatomicalTorsoGeometry(
-    halfWidthX: number,
-    halfDepthZ: number,
-    height: number,
-    waistRatio = 0.84,
-    hemFlare = 1.06,
-    chestSwell = 0.032,
-    pleatAmp = 0.014
-  ): THREE.BufferGeometry {
-    const radialSegs = 28;
-    const heightSegs = 14;
-    const geo = new THREE.BufferGeometry();
-    const positions: number[] = [];
-    const uvs: number[] = [];
-    const indices: number[] = [];
-
-    for (let iy = 0; iy <= heightSegs; iy++) {
-      const v = iy / heightSegs;
-      const y = (v - 0.5) * height;
-
-      let profileX = 1.0;
-      let profileZ = 1.0;
-      if (v < 0.32) {
-        const t = v / 0.32;
-        const smooth = t * t * (3 - 2 * t);
-        profileX = hemFlare * (1 - smooth) + waistRatio * smooth;
-        profileZ = (hemFlare * 0.96) * (1 - smooth) + (waistRatio * 0.94) * smooth;
-      } else if (v < 0.86) {
-        const t = (v - 0.32) / 0.54;
-        const smooth = t * t * (3 - 2 * t);
-        profileX = waistRatio * (1 - smooth) + 1.08 * smooth;
-        profileZ = (waistRatio * 0.94) * (1 - smooth) + 1.02 * smooth;
-      } else {
-        const t = (v - 0.86) / 0.14;
-        const dome = Math.cos(t * Math.PI * 0.5);
-        profileX = 0.38 + 0.70 * dome;
-        profileZ = 0.38 + 0.64 * dome;
-      }
-
-      for (let ix = 0; ix <= radialSegs; ix++) {
-        const u = ix / radialSegs;
-        const theta = u * Math.PI * 2;
-        const cosT = Math.cos(theta);
-        const sinT = Math.sin(theta);
-
-        const hemWeight = Math.max(0, 1 - v * 1.8);
-        const pleat = 1 + pleatAmp * hemWeight * Math.sin(theta * 8);
-
-        const rx = halfWidthX * profileX * pleat;
-        const rz = halfDepthZ * profileZ * pleat;
-
-        const vx = cosT * rx;
-        let vz = sinT * rz;
-
-        const chestWeight = Math.exp(-Math.pow((v - 0.64) / 0.20, 2));
-        if (sinT > 0) {
-          vz += sinT * sinT * chestSwell * chestWeight;
-        } else {
-          vz += sinT * 0.012 * chestWeight;
-        }
-
-        positions.push(vx, y, vz);
-        uvs.push(u, v);
-      }
+  private batchCharacters() {
+    batchRigidParts(this.teaGuestsScene, ...this.teaGuestsScene.children.filter(group => group.userData.garmentDetail),
+      this.guest1Torso, this.guest1ShoulderPivot,
+      this.guest1ElbowPivot, this.guest1Cup, this.guest1Head, this.guest2ShoulderPivot,
+      this.guest2ElbowPivot, this.guest2WristPivot, this.guest2Head);
+    batchRigidParts(...Object.values(this.coolie1));
+    batchRigidParts(...Object.values(this.coolie2));
+    batchRigidParts(this.perchedEgretGroup, this.perchedEgretHeadPivot,
+      this.perchedEgretLeftWing, this.perchedEgretRightWing);
+    batchRigidParts(this.wadingEgretGroup, this.wadingEgretNeckPivot,
+      this.wadingEgretHeadPivot, this.wadingEgretFish);
+    batchRigidParts(this.otter1Group, this.otter1BodyPivot, this.otter1HeadPivot, this.otter1TailPivot);
+    batchRigidParts(this.otter2Group, this.otter2BodyPivot, this.otter2HeadPivot, this.otter2TailPivot);
+    batchRigidParts(this.peekingOtterGroup, this.peekingOtterBodyPivot, this.peekingOtterHeadPivot, this.peekingOtterTailPivot);
+    for (const fish of this.koiSchool) {
+      batchRigidParts(fish.root, fish.tailPivot, fish.pectoralLeft, fish.pectoralRight);
     }
-
-    const ringStride = radialSegs + 1;
-    for (let iy = 0; iy < heightSegs; iy++) {
-      for (let ix = 0; ix < radialSegs; ix++) {
-        const a = iy * ringStride + ix;
-        const b = a + 1;
-        const c = (iy + 1) * ringStride + ix;
-        const d = c + 1;
-        indices.push(a, c, b);
-        indices.push(b, c, d);
-      }
-    }
-
-    geo.setIndex(indices);
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-    geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
-    geo.computeVertexNormals();
-    return geo;
-  }
-
-  private createSculptedHeadGeometry(radius: number): THREE.BufferGeometry {
-    const geo = new THREE.SphereGeometry(radius, 24, 20);
-    const pos = geo.attributes.position;
-    for (let i = 0; i < pos.count; i++) {
-      let vx = pos.getX(i);
-      const vy = pos.getY(i);
-      let vz = pos.getZ(i);
-      const ny = vy / radius;
-
-      if (ny < 0) {
-        const jawTaper = 0.76 + 0.24 * (1 + ny);
-        vx *= jawTaper;
-        if (vz > 0) {
-          vz *= 0.92 + 0.14 * Math.max(0, -ny);
-        } else {
-          vz *= 0.88;
-        }
-      } else {
-        vx *= 0.92;
-      }
-
-      const cheekWeight = Math.exp(-Math.pow(ny + 0.08, 2) * 14) * Math.max(0, vz / radius);
-      vx *= 1 + 0.08 * cheekWeight;
-
-      pos.setXYZ(i, vx, vy * 1.06, vz);
-    }
-    geo.computeVertexNormals();
-    return geo;
   }
 
   /* ========================================================================= */
@@ -324,7 +296,7 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
   private buildTeaGuestsScene(): void {
     // Positioned under Hop Hing Tea House arcade at World (6.20, 1.20, 14.00)
     this.teaGuestsScene.name = "teaGuestsScene";
-    this.teaGuestsScene.position.set(6.20, 1.20, 14.00);
+    this.teaGuestsScene.position.copy(visits["hop-hing"]);
 
     // Shared Tea Guests Materials
     const teakWoodMat = new THREE.MeshStandardMaterial({
@@ -367,67 +339,24 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
       roughness: 0.72,
       metalness: 0.04
     });
-    const hairDarkMat = new THREE.MeshStandardMaterial({
-      color: 0x221a15,
-      roughness: 0.90,
-      metalness: 0.0
-    });
-    const hairSilverMat = new THREE.MeshStandardMaterial({
-      color: 0xc4c4c4,
-      roughness: 0.85,
-      metalness: 0.05
-    });
-    const linenGuest1Mat = new THREE.MeshStandardMaterial({
-      color: 0xe8e4dc,
-      roughness: 0.88,
-      metalness: 0.0,
-      side: THREE.DoubleSide
-    });
-    const pantsNavyMat = new THREE.MeshStandardMaterial({
-      color: 0x2c3848,
-      roughness: 0.80,
-      metalness: 0.0
-    });
-    const shirtGuest2Mat = new THREE.MeshStandardMaterial({
-      color: 0xf0e6d2,
-      roughness: 0.90,
-      metalness: 0.0,
-      side: THREE.DoubleSide
-    });
-    const pantsKhakiMat = new THREE.MeshStandardMaterial({
-      color: 0x5a5642,
-      roughness: 0.82,
-      metalness: 0.0
-    });
+    const linenGuest1Mat = clothMaterial(0xe3dbc7, "linen");
+    const pantsNavyMat = clothMaterial(0x3c4859, "twill");
+    const shirtGuest2Mat = clothMaterial(0xe5d8bd, "cotton");
+    const pantsKhakiMat = clothMaterial(0x73694e, "twill");
+    const navySeam = clothMaterial(0x495465, "twill");
+    const khakiSeam = clothMaterial(0x847458, "twill");
     const slippersMat = new THREE.MeshStandardMaterial({
       color: 0x1a1a1a,
       roughness: 0.95,
       metalness: 0.0
     });
-    const mandarinTrimMat = new THREE.MeshStandardMaterial({
-      color: 0xd8d2c4,
-      roughness: 0.65,
-      metalness: 0.04
-    });
-    const frogButtonMat = new THREE.MeshStandardMaterial({
-      color: 0x223040,
-      roughness: 0.55,
-      metalness: 0.10
-    });
-    const silkCrimsonMat = new THREE.MeshStandardMaterial({
-      color: 0x9e2a2b,
-      roughness: 0.50,
-      metalness: 0.08
-    });
+    const mandarinTrimMat = clothMaterial(0xbcb39b, "linen");
+    const frogButtonMat = clothMaterial(0x414539, "cotton");
+    const silkCrimsonMat = clothMaterial(0x9e2a2b, "silk");
     const batikWaistbandMat = new THREE.MeshStandardMaterial({
       map: getBatikFabricTexture(),
       roughness: 0.78,
       metalness: 0.04
-    });
-    const facialShadowMat = new THREE.MeshStandardMaterial({
-      color: 0xbf855b,
-      roughness: 0.85,
-      metalness: 0.0
     });
 
     // 1.1 Kopitiam Marble-Top Pedestal Table
@@ -665,56 +594,15 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
 
     // 1.5 Guest 1 Figurine (Sipping Tea Kinematics)
     const guest1Group = new THREE.Group();
+    guest1Group.userData.garmentDetail = true;
     guest1Group.name = "teaGuest1Figurine";
     guest1Group.position.set(-0.65, 0, 0);
     guest1Group.rotation.y = Math.PI / 2; // Facing +X towards table
 
     // Seated Legs (contoured trousers, spherical knee joints & leather slippers)
     for (const lx of [-0.095, 0.095]) {
-      const hipPelvis = new THREE.Mesh(
-        new THREE.SphereGeometry(0.062, 16, 14),
-        pantsNavyMat
-      );
-      hipPelvis.position.set(lx, 0.47, 0.05);
-      guest1Group.add(hipPelvis);
+      addSeatedTrousers(guest1Group, lx, pantsNavyMat, navySeam);
 
-      // Horizontal contoured thigh capsule
-      const thigh = new THREE.Mesh(
-        new THREE.CapsuleGeometry(0.064, 0.22, 8, 18),
-        pantsNavyMat
-      );
-      thigh.rotation.x = Math.PI / 2 + 0.06;
-      thigh.position.set(lx, 0.48, 0.16);
-      thigh.castShadow = true;
-      guest1Group.add(thigh);
-
-      // Rounded knee articulation cap
-      const kneeCap = new THREE.Mesh(
-        new THREE.SphereGeometry(0.062, 14, 12),
-        pantsNavyMat
-      );
-      kneeCap.position.set(lx, 0.46, 0.30);
-      guest1Group.add(kneeCap);
-
-      // Tapered vertical calf/shin
-      const shin = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.060, 0.048, 0.38, 18),
-        pantsNavyMat
-      );
-      shin.position.set(lx, 0.25, 0.31);
-      shin.castShadow = true;
-      guest1Group.add(shin);
-
-      // Trouser hem cuff
-      const trouserCuff = new THREE.Mesh(
-        new THREE.TorusGeometry(0.050, 0.012, 8, 18),
-        pantsNavyMat
-      );
-      trouserCuff.rotation.x = Math.PI / 2;
-      trouserCuff.position.set(lx, 0.07, 0.31);
-      guest1Group.add(trouserCuff);
-
-      // Sculpted Nanyang slipper with rounded toe
       const slipper = new THREE.Mesh(
         new THREE.CapsuleGeometry(0.042, 0.09, 8, 14),
         slippersMat
@@ -725,387 +613,83 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
       guest1Group.add(slipper);
     }
 
-    // Anatomically Contoured Torso with Mandarin Collar & Knotted Frog Buttons (盘扣)
-    this.guest1Torso = new THREE.Mesh(
-      this.createAnatomicalTorsoGeometry(0.215, 0.142, 0.66, 0.84, 1.08, 0.032, 0.012),
-      linenGuest1Mat
-    );
+    this.guest1Torso = makeTeaShirt(false, linenGuest1Mat, mandarinTrimMat, frogButtonMat, skinMat);
     this.guest1Torso.position.y = 0.80;
-    this.guest1Torso.castShadow = true;
     guest1Group.add(this.guest1Torso);
-
-    // Rounded Deltoid Shoulder Caps tucked cleanly into broad shoulder contour
-    for (const sx of [-0.165, 0.165]) {
-      const deltoidCap = new THREE.Mesh(
-        new THREE.SphereGeometry(0.056, 16, 14),
-        linenGuest1Mat
-      );
-      deltoidCap.position.set(sx, 0.21, 0.0);
-      deltoidCap.scale.set(0.88, 0.68, 0.85);
-      this.guest1Torso.add(deltoidCap);
-    }
-
-    // Stand-up Mandarin Collar (立领) with Silk Piping
-    const mandarinCollar = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.082, 0.094, 0.058, 22, 1, true),
-      linenGuest1Mat
-    );
-    mandarinCollar.position.y = 0.33;
-    this.guest1Torso.add(mandarinCollar);
-
-    const collarPiping = new THREE.Mesh(
-      new THREE.TorusGeometry(0.084, 0.009, 8, 22),
-      mandarinTrimMat
-    );
-    collarPiping.rotation.x = Math.PI / 2;
-    collarPiping.position.y = 0.355;
-    this.guest1Torso.add(collarPiping);
-
-    // Front Placket Overlap Strip (门襟)
-    const placketStrip = new THREE.Mesh(
-      new THREE.BoxGeometry(0.028, 0.44, 0.014),
-      linenGuest1Mat
-    );
-    placketStrip.position.set(0, 0.04, 0.162);
-    this.guest1Torso.add(placketStrip);
-
-    // 3 Knotted Cloth Frog Buttons (盘扣)
-    for (const by of [0.22, 0.08, -0.06]) {
-      const loopL = new THREE.Mesh(
-        new THREE.BoxGeometry(0.042, 0.012, 0.012),
-        frogButtonMat
-      );
-      loopL.position.set(-0.028, by, 0.168);
-      this.guest1Torso.add(loopL);
-
-      const loopR = new THREE.Mesh(
-        new THREE.BoxGeometry(0.042, 0.012, 0.012),
-        frogButtonMat
-      );
-      loopR.position.set(0.028, by, 0.168);
-      this.guest1Torso.add(loopR);
-
-      const knotCenter = new THREE.Mesh(
-        new THREE.SphereGeometry(0.014, 10, 10),
-        frogButtonMat
-      );
-      knotCenter.position.set(0, by, 0.175);
-      this.guest1Torso.add(knotCenter);
-    }
 
     // Head group with sculpted cranium & facial contours
     this.guest1Head = new THREE.Group();
-    this.guest1Head.position.set(0, 1.15, 0);
+    this.guest1Head.position.set(0, 1.161, 0);
     guest1Group.add(this.guest1Head);
 
-    const neck = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.062, 0.074, 0.13, 18),
-      skinMat
-    );
-    neck.position.y = 0.055;
-    this.guest1Head.add(neck);
-
-    const headMesh = new THREE.Mesh(
-      this.createSculptedHeadGeometry(0.158),
-      skinMat
-    );
-    headMesh.position.y = 0.20;
-    headMesh.castShadow = true;
-    this.guest1Head.add(headMesh);
-
-    // Brow ridge bar
-    const browRidge1 = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.014, 0.085, 6, 12),
-      skinMat
-    );
-    browRidge1.rotation.z = Math.PI / 2;
-    browRidge1.position.set(0, 0.232, 0.138);
-    this.guest1Head.add(browRidge1);
-
-    // Dark eyebrows
-    for (const bx of [-0.042, 0.042]) {
-      const brow = new THREE.Mesh(
-        new THREE.CapsuleGeometry(0.006, 0.032, 4, 8),
-        hairDarkMat
-      );
-      brow.position.set(bx, 0.242, 0.148);
-      brow.rotation.z = Math.PI / 2 + (bx > 0 ? -0.12 : 0.12);
-      this.guest1Head.add(brow);
-    }
-
-    // Almond eye sockets
-    for (const ex of [-0.044, 0.044]) {
-      const eyeSocket = new THREE.Mesh(
-        new THREE.SphereGeometry(0.014, 10, 10),
-        facialShadowMat
-      );
-      eyeSocket.scale.set(1.2, 0.65, 0.6);
-      eyeSocket.position.set(ex, 0.205, 0.142);
-      this.guest1Head.add(eyeSocket);
-    }
-
-    // Sculpted nose bridge & rounded tip
-    const nose1 = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.015, 0.042, 6, 12),
-      skinMat
-    );
-    nose1.position.set(0, 0.182, 0.155);
-    nose1.rotation.x = -0.18;
-    this.guest1Head.add(nose1);
-
-    // Mouth / lip contour
-    const mouth1 = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.007, 0.030, 4, 8),
-      facialShadowMat
-    );
-    mouth1.rotation.z = Math.PI / 2;
-    mouth1.position.set(0, 0.125, 0.142);
-    this.guest1Head.add(mouth1);
-
-    // Chin pad
-    const chin1 = new THREE.Mesh(
-      new THREE.SphereGeometry(0.028, 12, 12),
-      skinMat
-    );
-    chin1.position.set(0, 0.082, 0.126);
-    this.guest1Head.add(chin1);
-
-    // Ear lobes
-    for (const ex of [-0.145, 0.145]) {
-      const ear = new THREE.Mesh(
-        new THREE.TorusGeometry(0.028, 0.011, 8, 12, Math.PI * 1.25),
-        skinMat
-      );
-      ear.position.set(ex, 0.19, -0.01);
-      ear.rotation.set(0, ex > 0 ? Math.PI / 2 : -Math.PI / 2, -0.2);
-      this.guest1Head.add(ear);
-    }
-
-    // Sculpted Nanyang side-parted hair cap
-    const hair = new THREE.Mesh(
-      new THREE.SphereGeometry(0.162, 22, 18),
-      hairDarkMat
-    );
-    hair.scale.set(0.95, 0.96, 1.02);
-    hair.position.set(0, 0.235, -0.018);
-    this.guest1Head.add(hair);
+    const face1 = createHumanPortrait("teaGuest", skinMat, this.guest1Gaze);
+    face1.position.set(0, 0.147, 0.006);
+    this.guest1Head.add(face1);
 
     // Left arm resting naturally forward with seamless elbow joint, rolled cuff & hand on thigh
-    const leftArmUpper = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.048, 0.22, 8, 18),
-      linenGuest1Mat
-    );
+    const leftArmUpper = makeGuestSleeve(linenGuest1Mat, -1);
     leftArmUpper.position.set(-0.175, 0.94, 0.08);
     leftArmUpper.rotation.x = -0.58;
     leftArmUpper.castShadow = true;
     guest1Group.add(leftArmUpper);
 
-    const leftArmCuff = new THREE.Mesh(
-      new THREE.TorusGeometry(0.048, 0.014, 8, 18),
-      linenGuest1Mat
-    );
-    leftArmCuff.position.set(-0.175, 0.81, 0.16);
-    leftArmCuff.rotation.x = Math.PI / 2 - 0.58;
-    guest1Group.add(leftArmCuff);
-
-    const leftArmForearm = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.039, 0.17, 8, 16),
-      skinMat
-    );
-    leftArmForearm.position.set(-0.15, 0.67, 0.22);
-    leftArmForearm.rotation.set(-0.82, 0, -0.14);
-    leftArmForearm.castShadow = true;
-    guest1Group.add(leftArmForearm);
-
-    // Articulated resting left hand on left navy thigh
-    const handLGroup = new THREE.Group();
-    handLGroup.position.set(-0.12, 0.55, 0.26);
-    const palmL = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.022, 0.034, 6, 12),
-      skinMat
-    );
-    palmL.rotation.x = Math.PI / 2;
-    palmL.scale.set(1.25, 1.0, 0.65);
-    handLGroup.add(palmL);
-
-    const thumbL = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.008, 0.024, 4, 8),
-      skinMat
-    );
-    thumbL.position.set(0.028, 0.008, 0.01);
-    thumbL.rotation.set(0.1, -0.3, -0.4);
-    handLGroup.add(thumbL);
-
-    const fingersL = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.016, 0.026, 6, 10),
-      skinMat
-    );
-    fingersL.rotation.x = Math.PI / 2;
-    fingersL.scale.set(1.3, 1.0, 0.55);
-    fingersL.position.set(-0.004, -0.008, 0.030);
-    handLGroup.add(fingersL);
-    guest1Group.add(handLGroup);
+    // Rest the finger pads on the crown of the bent knee, with the wrist
+    // slightly turned inward and the long fingers following the trouser slope.
+    guest1Group.add(restingTeaArm(skinMat, new THREE.Vector3(-0.174, 0.824, 0.151),
+      new THREE.Vector3(-0.087, 0.6096, 0.193), new THREE.Vector3(0,-1,-0.411), 0.30));
 
     // Right Arm: 2-bone Sipping Kinematics Hierarchy (Smooth Capsule Limbs + Elbow Joint)
     this.guest1ShoulderPivot = new THREE.Group();
     this.guest1ShoulderPivot.position.set(0.175, 1.01, 0.0);
     guest1Group.add(this.guest1ShoulderPivot);
 
-    const upperArm = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.048, 0.22, 8, 18),
-      linenGuest1Mat
-    );
+    const upperArm = makeGuestSleeve(linenGuest1Mat, 1);
     upperArm.position.y = -0.14;
     upperArm.castShadow = true;
     this.guest1ShoulderPivot.add(upperArm);
-
-    // Rolled sleeve cuff at elbow
-    const rightArmCuff = new THREE.Mesh(
-      new THREE.TorusGeometry(0.052, 0.015, 8, 18),
-      linenGuest1Mat
-    );
-    rightArmCuff.rotation.x = Math.PI / 2;
-    rightArmCuff.position.set(0, -0.26, 0);
-    this.guest1ShoulderPivot.add(rightArmCuff);
 
     this.guest1ElbowPivot = new THREE.Group();
     this.guest1ElbowPivot.position.set(0, -0.28, 0.0);
     this.guest1ShoulderPivot.add(this.guest1ElbowPivot);
 
-    const elbowBall1 = new THREE.Mesh(
-      new THREE.SphereGeometry(0.037, 14, 12),
-      skinMat
-    );
-    this.guest1ElbowPivot.add(elbowBall1);
+    this.guest1Cup.name = "guest1-held-cup";
+    this.guest1Cup.position.set(0, -0.25, 0.025);
+    this.guest1ElbowPivot.add(this.guest1Cup, teaForearm(skinMat, new THREE.Vector3(), this.guest1Cup.position));
 
-    const forearm = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.038, 0.18, 8, 16),
-      skinMat
-    );
-    forearm.position.set(0, -0.12, 0.03);
-    forearm.rotation.x = -0.22;
-    forearm.castShadow = true;
-    this.guest1ElbowPivot.add(forearm);
-
-    // Articulated Right Hand with traditional "三龙戏珠" grip holding teacup
-    const handRGroup = new THREE.Group();
-    handRGroup.position.set(0, -0.24, 0.07);
-
-    const palmR = new THREE.Mesh(
-      new THREE.BoxGeometry(0.055, 0.032, 0.055),
-      skinMat
-    );
-    handRGroup.add(palmR);
-
-    // Opposing thumb pinching outer cup rim
-    const thumbR = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.009, 0.011, 0.028, 6),
-      skinMat
-    );
-    thumbR.position.set(0.032, 0.010, 0.025);
-    thumbR.rotation.set(0.3, 0.2, -0.4);
-    handRGroup.add(thumbR);
-
-    const thumbPadR = new THREE.Mesh(
-      new THREE.SphereGeometry(0.010, 6, 6),
-      skinMat
-    );
-    thumbPadR.position.set(0.036, 0.012, 0.032);
-    handRGroup.add(thumbPadR);
-
-    // Index finger curved around cup wall
-    const indexFingerR = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.008, 0.009, 0.032, 6),
-      skinMat
-    );
-    indexFingerR.position.set(-0.015, 0.008, 0.045);
-    indexFingerR.rotation.set(0.6, 0, 0.2);
-    handRGroup.add(indexFingerR);
-
-    // Middle finger supporting cup footring from below ("三龙戏珠")
-    const middleFingerR = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.008, 0.009, 0.040, 6),
-      skinMat
-    );
-    middleFingerR.position.set(0.005, -0.025, 0.030);
-    middleFingerR.rotation.set(0.2, 0, 0);
-    handRGroup.add(middleFingerR);
-
-    // Ring and pinky fingers in graceful flexion
-    for (let f = 0; f < 2; f++) {
-      const finger = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.007, 0.008, 0.032, 6),
-        skinMat
-      );
-      finger.position.set(-0.018 - f * 0.012, -0.018, 0.020);
-      finger.rotation.set(1.0, 0, -0.2);
-      handRGroup.add(finger);
-    }
-    this.guest1ElbowPivot.add(handRGroup);
-
-    // Teacup held in hand
-    const heldCup = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.038, 0.028, 0.042, 10),
-      porcelainMat
-    );
-    heldCup.position.set(0, -0.24, 0.10);
-    this.guest1ElbowPivot.add(heldCup);
-
-    const heldTeaDisc = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.032, 0.032, 0.005, 10),
-      teaLiquidMat
-    );
-    heldTeaDisc.position.set(0, -0.225, 0.10);
-    this.guest1ElbowPivot.add(heldTeaDisc);
+    // Keep the open porcelain bowl, liquid, and gripping hand in the same
+    // wrist frame throughout the pronation that brings the rim to the lips.
+    const drinkingHand = createHumanHand(skinMat, 1, "wrap", 0.033);
+    drinkingHand.scale.set(0.84, 1, 1);
+    setHandAxes(drinkingHand, new THREE.Vector3(0,1,0), new THREE.Vector3(0,0,-1));
+    this.guest1Cup.add(drinkingHand);
+    this.cupOffset.copy(drinkingHand.userData.gripCenter).multiply(drinkingHand.scale)
+      .applyQuaternion(drinkingHand.quaternion);
+    this.cupOffset.y += 0.014;
+    const bowl = new THREE.Mesh(new THREE.LatheGeometry([
+      [0,-0.039],[0.022,-0.039],[0.023,-0.035],[0.028,-0.033],[0.032,-0.020],
+      [0.035,0.001],[0.037,0.019],[0.0368,0.021],[0.0354,0.021],
+      [0.034,0.019],[0.031,-0.012],[0.025,-0.029],[0,-0.029],
+    ].map(([r,y]) => new THREE.Vector2(r,y)), 40), porcelainMat);
+    bowl.name = "Held porcelain bowl";
+    bowl.position.copy(this.cupOffset);
+    const tea = new THREE.Mesh(new THREE.CircleGeometry(0.0336, 36), teaLiquidMat);
+    tea.rotation.x = -Math.PI / 2;
+    tea.position.y = 0.010;
+    bowl.add(tea);
+    this.guest1Cup.add(bowl);
 
     this.teaGuestsScene.add(guest1Group);
 
     // 1.6 Guest 2 Figurine (Elderly Companion Waving Rattan Fan)
     const guest2Group = new THREE.Group();
+    guest2Group.userData.garmentDetail = true;
     guest2Group.name = "teaGuest2Figurine";
     guest2Group.position.set(0.65, 0, 0);
     guest2Group.rotation.y = -Math.PI / 2; // Facing -X towards table
 
     // Seated Legs (contoured khaki trousers, spherical knee joints & slippers)
     for (const lx of [-0.095, 0.095]) {
-      const hipPelvis2 = new THREE.Mesh(
-        new THREE.SphereGeometry(0.062, 16, 14),
-        pantsKhakiMat
-      );
-      hipPelvis2.position.set(lx, 0.47, 0.05);
-      guest2Group.add(hipPelvis2);
-
-      const thigh = new THREE.Mesh(
-        new THREE.CapsuleGeometry(0.064, 0.22, 8, 18),
-        pantsKhakiMat
-      );
-      thigh.rotation.x = Math.PI / 2 + 0.06;
-      thigh.position.set(lx, 0.48, 0.16);
-      thigh.castShadow = true;
-      guest2Group.add(thigh);
-
-      const kneeCap2 = new THREE.Mesh(
-        new THREE.SphereGeometry(0.062, 14, 12),
-        pantsKhakiMat
-      );
-      kneeCap2.position.set(lx, 0.46, 0.30);
-      guest2Group.add(kneeCap2);
-
-      const shin = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.060, 0.048, 0.38, 18),
-        pantsKhakiMat
-      );
-      shin.position.set(lx, 0.25, 0.31);
-      shin.castShadow = true;
-      guest2Group.add(shin);
-
-      const trouserCuff2 = new THREE.Mesh(
-        new THREE.TorusGeometry(0.050, 0.012, 8, 18),
-        pantsKhakiMat
-      );
-      trouserCuff2.rotation.x = Math.PI / 2;
-      trouserCuff2.position.set(lx, 0.07, 0.31);
-      guest2Group.add(trouserCuff2);
+      addSeatedTrousers(guest2Group, lx, pantsKhakiMat, khakiSeam);
 
       const slipper = new THREE.Mesh(
         new THREE.CapsuleGeometry(0.042, 0.09, 8, 14),
@@ -1151,328 +735,72 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
     sashTailInner.rotation.z = 0.06;
     guest2Group.add(sashTailInner);
 
-    // Anatomically Contoured Torso with slight relaxed recline & breast pocket
-    const guest2Torso = new THREE.Mesh(
-      this.createAnatomicalTorsoGeometry(0.22, 0.145, 0.66, 0.85, 1.08, 0.034, 0.012),
-      shirtGuest2Mat
-    );
+    const guest2Torso = makeTeaShirt(true, shirtGuest2Mat, mandarinTrimMat, frogButtonMat, skinMat, silkCrimsonMat);
     guest2Torso.position.set(0, 0.80, -0.03);
     guest2Torso.rotation.x = 0.05;
-    guest2Torso.castShadow = true;
     guest2Group.add(guest2Torso);
-
-    // Rounded Deltoid Shoulder Caps tucked cleanly into shoulder line
-    for (const sx of [-0.168, 0.168]) {
-      const deltoidCap2 = new THREE.Mesh(
-        new THREE.SphereGeometry(0.056, 16, 14),
-        shirtGuest2Mat
-      );
-      deltoidCap2.position.set(sx, 0.21, 0.0);
-      deltoidCap2.scale.set(0.88, 0.68, 0.85);
-      guest2Torso.add(deltoidCap2);
-    }
-
-    // Open-necked Nanyang linen collar ring
-    const collar2 = new THREE.Mesh(
-      new THREE.TorusGeometry(0.082, 0.016, 10, 22),
-      shirtGuest2Mat
-    );
-    collar2.rotation.x = Math.PI / 2;
-    collar2.position.set(0, 0.31, 0.0);
-    guest2Torso.add(collar2);
-
-    // Breast patch pocket on left chest
-    const pocketPatch = new THREE.Mesh(
-      new THREE.BoxGeometry(0.068, 0.078, 0.014),
-      shirtGuest2Mat
-    );
-    pocketPatch.position.set(-0.095, 0.12, 0.158);
-    guest2Torso.add(pocketPatch);
-
-    const pocketWelt = new THREE.Mesh(
-      new THREE.BoxGeometry(0.072, 0.014, 0.018),
-      shirtGuest2Mat
-    );
-    pocketWelt.position.set(-0.095, 0.162, 0.162);
-    guest2Torso.add(pocketWelt);
-
-    const pocketSquare = new THREE.Mesh(
-      new THREE.ConeGeometry(0.020, 0.034, 4),
-      silkCrimsonMat
-    );
-    pocketSquare.position.set(-0.095, 0.178, 0.162);
-    pocketSquare.rotation.z = 0.2;
-    guest2Torso.add(pocketSquare);
 
     // Head group with sculpted aged facial contours
     this.guest2Head = new THREE.Group();
     this.guest2Head.position.set(0, 1.15, -0.01);
     guest2Group.add(this.guest2Head);
 
-    const neck2 = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.062, 0.074, 0.13, 18),
-      skinMat
-    );
-    neck2.position.y = 0.055;
-    this.guest2Head.add(neck2);
-
-    const headMesh2 = new THREE.Mesh(
-      this.createSculptedHeadGeometry(0.158),
-      skinMat
-    );
-    headMesh2.position.y = 0.20;
-    headMesh2.castShadow = true;
-    this.guest2Head.add(headMesh2);
-
-    // Aged brow ridge
-    const browRidge2 = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.015, 0.088, 6, 12),
-      skinMat
-    );
-    browRidge2.rotation.z = Math.PI / 2;
-    browRidge2.position.set(0, 0.232, 0.138);
-    this.guest2Head.add(browRidge2);
-
-    // Bushy silver eyebrows
-    for (const bx of [-0.044, 0.044]) {
-      const silverBrow = new THREE.Mesh(
-        new THREE.CapsuleGeometry(0.008, 0.034, 4, 8),
-        hairSilverMat
-      );
-      silverBrow.position.set(bx, 0.244, 0.148);
-      silverBrow.rotation.z = Math.PI / 2 + (bx > 0 ? -0.15 : 0.15);
-      this.guest2Head.add(silverBrow);
-    }
-
-    // High aquiline nose bridge supporting spectacles
-    const nose2 = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.016, 0.045, 6, 12),
-      skinMat
-    );
-    nose2.position.set(0, 0.180, 0.156);
-    nose2.rotation.x = -0.18;
-    this.guest2Head.add(nose2);
-
-    // Nasolabial laugh lines
-    for (const lx of [-0.032, 0.032]) {
-      const laughLine = new THREE.Mesh(
-        new THREE.CapsuleGeometry(0.005, 0.032, 4, 8),
-        facialShadowMat
-      );
-      laughLine.position.set(lx, 0.140, 0.142);
-      laughLine.rotation.z = lx > 0 ? -0.25 : 0.25;
-      this.guest2Head.add(laughLine);
-    }
-
-    // Mouth slit & silver goatee beard
-    const mouth2 = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.006, 0.028, 4, 8),
-      facialShadowMat
-    );
-    mouth2.rotation.z = Math.PI / 2;
-    mouth2.position.set(0, 0.118, 0.138);
-    this.guest2Head.add(mouth2);
-
-    const goatee = new THREE.Mesh(
-      new THREE.ConeGeometry(0.038, 0.072, 12),
-      hairSilverMat
-    );
-    goatee.position.set(0, 0.062, 0.134);
-    goatee.rotation.x = Math.PI - 0.25;
-    this.guest2Head.add(goatee);
-
-    // Sculpted ears with temple arm rest
-    for (const ex of [-0.145, 0.145]) {
-      const ear = new THREE.Mesh(
-        new THREE.TorusGeometry(0.028, 0.011, 8, 12, Math.PI * 1.25),
-        skinMat
-      );
-      ear.position.set(ex, 0.19, -0.01);
-      ear.rotation.set(0, ex > 0 ? Math.PI / 2 : -Math.PI / 2, -0.15);
-      this.guest2Head.add(ear);
-    }
-
-    const silverHair = new THREE.Mesh(
-      new THREE.SphereGeometry(0.162, 22, 18),
-      hairSilverMat
-    );
-    silverHair.scale.set(0.95, 0.96, 1.02);
-    silverHair.position.set(0, 0.235, -0.018);
-    this.guest2Head.add(silverHair);
-
-    // Brass spectacles (Rims, Bridge & Temple Arms anchored on ears)
-    for (const ex of [-0.048, 0.048]) {
-      const rim = new THREE.Mesh(
-        new THREE.TorusGeometry(0.032, 0.005, 8, 16),
-        brassTrimMat
-      );
-      rim.position.set(ex, 0.208, 0.145);
-      this.guest2Head.add(rim);
-    }
-    const bridge = new THREE.Mesh(
-      new THREE.BoxGeometry(0.034, 0.005, 0.005),
-      brassTrimMat
-    );
-    bridge.position.set(0, 0.208, 0.152);
-    this.guest2Head.add(bridge);
-
-    for (const tx of [-0.118, 0.118]) {
-      const templeArm = new THREE.Mesh(
-        new THREE.BoxGeometry(0.006, 0.006, 0.16),
-        brassTrimMat
-      );
-      templeArm.position.set(tx, 0.208, 0.068);
-      this.guest2Head.add(templeArm);
-    }
+    const face2 = createHumanPortrait("teaElder", skinMat, this.guest2Gaze);
+    face2.position.set(0, 0.158, 0.006);
+    this.guest2Head.add(face2);
 
     // Left arm resting comfortably on table edge with smooth capsule segments & hand
-    const leftArm2Upper = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.048, 0.22, 8, 18),
-      shirtGuest2Mat
-    );
+    const leftArm2Upper = makeGuestSleeve(shirtGuest2Mat, -1);
     leftArm2Upper.position.set(-0.175, 0.94, 0.09);
     leftArm2Upper.rotation.x = -0.58;
     leftArm2Upper.castShadow = true;
     guest2Group.add(leftArm2Upper);
 
-    const leftArm2Cuff = new THREE.Mesh(
-      new THREE.TorusGeometry(0.048, 0.014, 8, 18),
-      shirtGuest2Mat
-    );
-    leftArm2Cuff.position.set(-0.175, 0.81, 0.17);
-    leftArm2Cuff.rotation.x = Math.PI / 2 - 0.58;
-    guest2Group.add(leftArm2Cuff);
-
-    const leftArm2Forearm = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.039, 0.18, 8, 16),
-      skinMat
-    );
-    leftArm2Forearm.position.set(-0.155, 0.75, 0.25);
-    leftArm2Forearm.rotation.x = -1.15;
-    leftArm2Forearm.castShadow = true;
-    guest2Group.add(leftArm2Forearm);
-
-    // Articulated hand resting on Carrara marble table edge
-    const handL2Group = new THREE.Group();
-    handL2Group.position.set(-0.15, 0.745, 0.32);
-    const palmL2 = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.022, 0.034, 6, 12),
-      skinMat
-    );
-    palmL2.rotation.x = Math.PI / 2;
-    palmL2.scale.set(1.25, 1.0, 0.65);
-    handL2Group.add(palmL2);
-
-    const fingersL2 = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.016, 0.026, 6, 10),
-      skinMat
-    );
-    fingersL2.rotation.x = Math.PI / 2;
-    fingersL2.scale.set(1.3, 1.0, 0.55);
-    fingersL2.position.set(-0.005, -0.008, 0.032);
-    handL2Group.add(fingersL2);
-    guest2Group.add(handL2Group);
+    guest2Group.add(restingTeaArm(skinMat, new THREE.Vector3(-0.18, 0.826, 0.169),
+      new THREE.Vector3(-0.162, 0.770, 0.274), new THREE.Vector3(0,-0.995,0.1)));
 
     // Right Arm: 3-bone Fan Waving Kinematics Hierarchy (Smooth Capsule Limbs + Elbow Ball Joint)
     this.guest2ShoulderPivot = new THREE.Group();
     this.guest2ShoulderPivot.position.set(0.175, 1.01, 0.0);
     guest2Group.add(this.guest2ShoulderPivot);
 
-    const fanUpperArm = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.048, 0.20, 8, 18),
-      shirtGuest2Mat
-    );
+    const fanUpperArm = makeGuestSleeve(shirtGuest2Mat, 1);
     fanUpperArm.position.y = -0.14;
     fanUpperArm.castShadow = true;
     this.guest2ShoulderPivot.add(fanUpperArm);
-
-    // Rolled cuff on right arm
-    const fanArmCuff = new THREE.Mesh(
-      new THREE.TorusGeometry(0.052, 0.015, 8, 18),
-      shirtGuest2Mat
-    );
-    fanArmCuff.rotation.x = Math.PI / 2;
-    fanArmCuff.position.set(0, -0.25, 0);
-    this.guest2ShoulderPivot.add(fanArmCuff);
 
     this.guest2ElbowPivot = new THREE.Group();
     this.guest2ElbowPivot.position.set(0, -0.27, 0.02);
     this.guest2ShoulderPivot.add(this.guest2ElbowPivot);
 
-    const elbowBall2 = new THREE.Mesh(
-      new THREE.SphereGeometry(0.037, 14, 12),
-      skinMat
-    );
-    this.guest2ElbowPivot.add(elbowBall2);
-
-    const fanForearm = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.038, 0.18, 8, 16),
-      skinMat
-    );
-    fanForearm.position.y = -0.12;
-    fanForearm.castShadow = true;
-    this.guest2ElbowPivot.add(fanForearm);
-
     this.guest2WristPivot = new THREE.Group();
-    this.guest2WristPivot.position.set(0, -0.24, 0.08);
-    this.guest2ElbowPivot.add(this.guest2WristPivot);
+    this.guest2WristPivot.position.set(0, -0.24, 0.035);
+    this.guest2ElbowPivot.add(this.guest2WristPivot,
+      teaForearm(skinMat, new THREE.Vector3(), this.guest2WristPivot.position));
 
-    // Articulated Hand wrapping tightly around teak fan handle
-    const fanHandGroup = new THREE.Group();
-
-    const wristJoint = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.034, 0.036, 0.05, 8),
-      skinMat
-    );
-    wristJoint.position.set(0, 0.015, 0);
-    fanHandGroup.add(wristJoint);
-
-    const palmBlock = new THREE.Mesh(
-      new THREE.BoxGeometry(0.052, 0.038, 0.058),
-      skinMat
-    );
-    palmBlock.position.set(0, 0.055, 0.010);
-    fanHandGroup.add(palmBlock);
-
-    const thumbFan = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.009, 0.010, 0.042, 6),
-      skinMat
-    );
-    thumbFan.position.set(0.028, 0.050, 0.022);
-    thumbFan.rotation.set(0.4, 0.2, -0.7);
-    fanHandGroup.add(thumbFan);
-
-    const knuckleBox = new THREE.Mesh(
-      new THREE.BoxGeometry(0.045, 0.040, 0.025),
-      skinMat
-    );
-    knuckleBox.position.set(-0.010, 0.055, 0.025);
-    fanHandGroup.add(knuckleBox);
-
-    const fingerTips = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.007, 0.008, 0.042, 6),
-      skinMat
-    );
-    fingerTips.position.set(-0.015, 0.055, -0.015);
-    fingerTips.rotation.x = Math.PI / 2;
-    fanHandGroup.add(fingerTips);
-
-    this.guest2WristPivot.add(fanHandGroup);
+    const fanHand = createHumanHand(skinMat, 1, "wrap", 0.010);
+    setHandAxes(fanHand, new THREE.Vector3(0,1,0), new THREE.Vector3(-1,0,0));
+    this.guest2WristPivot.add(fanHand);
+    const fan = new THREE.Group();
+    fan.position.copy(fanHand.userData.gripCenter).applyQuaternion(fanHand.quaternion);
+    fan.position.y -= 0.05;
+    this.guest2WristPivot.add(fan);
 
     // Traditional Rattan Fan passing through hand
     const fanHandle = new THREE.Mesh(
       new THREE.CylinderGeometry(0.008, 0.012, 0.18, 8),
       teakWoodMat
     );
+    fanHandle.name = "Rattan fan handle";
     fanHandle.position.y = 0.06;
-    this.guest2WristPivot.add(fanHandle);
+    fan.add(fanHandle);
 
     const fanFinial = new THREE.Mesh(
       new THREE.SphereGeometry(0.014, 6, 6),
       teakWoodMat
     );
     fanFinial.position.set(0, -0.03, 0);
-    this.guest2WristPivot.add(fanFinial);
+    fan.add(fanFinial);
 
     // Rounded Woven Palm-Leaf Fan (蒲扇) in the XY plane with coplanar Crimson Silk Edge Trim
     const fanBlade = new THREE.Mesh(
@@ -1482,7 +810,7 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
     fanBlade.rotation.x = Math.PI / 2;
     fanBlade.scale.set(1.0, 1.0, 1.12);
     fanBlade.position.y = 0.21;
-    this.guest2WristPivot.add(fanBlade);
+    fan.add(fanBlade);
 
     // Central split-bamboo spine rib
     const fanSpine = new THREE.Mesh(
@@ -1490,7 +818,7 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
       teakWoodMat
     );
     fanSpine.position.set(0, 0.20, 0.006);
-    this.guest2WristPivot.add(fanSpine);
+    fan.add(fanSpine);
 
     // Coplanar crimson silk trim ring around the palm-leaf blade (lies in XY plane, NO rotation.x = Math.PI / 2)
     const fanRedTrim = new THREE.Mesh(
@@ -1499,7 +827,7 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
     );
     fanRedTrim.scale.set(1.0, 1.12, 1.0);
     fanRedTrim.position.y = 0.21;
-    this.guest2WristPivot.add(fanRedTrim);
+    fan.add(fanRedTrim);
 
     this.teaGuestsScene.add(guest2Group);
   }
@@ -1532,22 +860,12 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
       roughness: 0.85,
       metalness: 0.0
     });
-    const indigoVestMat = new THREE.MeshStandardMaterial({
-      color: 0x2f4868,
-      roughness: 0.84,
-      metalness: 0.04,
-      side: THREE.DoubleSide
-    });
-    const rolledTrousersMat = new THREE.MeshStandardMaterial({
-      color: 0x3a3028,
-      roughness: 0.85,
-      metalness: 0.0
-    });
-    const sweatTowelMat = new THREE.MeshStandardMaterial({
-      color: 0xb8ad98,
-      roughness: 0.96,
-      metalness: 0.0
-    });
+    const indigoVestMat = clothMaterial(0x365470, "cotton");
+    const rolledTrousersMat = clothMaterial(0x584837, "twill");
+    const sweatTowelMat = clothMaterial(0xc2b9a3, "linen");
+    const indigoFacing = clothMaterial(0x283f56, "cotton");
+    const trouserBinding = clothMaterial(0x6a5c49, "twill");
+    const towelStripe = clothMaterial(0x536b68, "linen");
     const bambooPoleMat = new THREE.MeshStandardMaterial({
       color: 0xd4a742,
       roughness: 0.58,
@@ -1583,24 +901,19 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
       roughness: 0.80,
       metalness: 0.0
     });
-    const facialAccentMat = new THREE.MeshStandardMaterial({
-      color: 0x9a5e35,
-      roughness: 0.80,
-      metalness: 0.02
-    });
     const redHeadbandMat = new THREE.MeshStandardMaterial({
       color: 0xa33226,
       roughness: 0.78,
       metalness: 0.02
     });
     const shadowDecalMat = new THREE.MeshBasicMaterial({
-      color: 0x050807,
+      color: 0x30291e, map: getSoftParticleTexture(), depthWrite: false,
       transparent: true,
-      opacity: 0.42
+      opacity: 0.33
     });
 
     // Reusable Artisan Bamboo Hat Generator with Inner Ribs & Head-Ring
-    const createArtisanBambooHat = (isTilted = false) => {
+    const createArtisanBambooHat = () => {
       const hatGroup = new THREE.Group();
 
       // Open-ended woven bamboo cone brim
@@ -1645,41 +958,50 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
         hatGroup.add(rib);
       }
 
-      // Hemp rope chin strap
-      const chinStrap = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.012, 6, 14, Math.PI * 1.1), hempRopeMat);
-      chinStrap.rotation.x = Math.PI / 2;
-      chinStrap.position.set(0, isTilted ? -0.12 : -0.16, isTilted ? 0.02 : 0.04);
-      hatGroup.add(chinStrap);
-
+      const cord = new THREE.CatmullRomCurve3([
+        [-0.28,0.005,0.0], [-0.18,-0.10,0.00], [-0.15,-0.23,0.038],
+        [-0.103,-0.318,0.055], [0,-0.351,0.055], [0.103,-0.318,0.055],
+        [0.15,-0.23,0.038], [0.18,-0.10,0.0], [0.28,0.005,0.0],
+      ].map(([x,y,z]) => new THREE.Vector3(x,y,z)));
+      hatGroup.add(new THREE.Mesh(new THREE.TubeGeometry(cord,32,0.0045,6,false), hempRopeMat));
       return hatGroup;
+    };
+
+    const limb = (profile: readonly [number, number, number?][]) => {
+      const geometry = new THREE.LatheGeometry(profile.map(([radius,y])=>new THREE.Vector2(radius,y)),24);
+      const position = geometry.getAttribute("position");
+      for (let i=0;i<position.count;i++) {
+        const forward = profile[i % profile.length][2] ?? 0;
+        position.setZ(i,position.getZ(i)+forward);
+      }
+      geometry.computeVertexNormals();
+      const mesh = new THREE.Mesh(geometry, skinTannedMat);
+      mesh.castShadow = true;
+      return mesh;
     };
 
     // 2.1 Coolie 1 (Shoulder Pole Carrier - Kandar Rig)
     const c1Root = new THREE.Group();
     c1Root.name = "coolie1KandarCarrier";
-    c1Root.position.set(1.05, 0.775, -1.20);
+    c1Root.position.set(1.05, 0, -1.20);
 
-    const shadowDecal1 = new THREE.Mesh(new THREE.CircleGeometry(0.52, 16), shadowDecalMat);
+    const shadowDecal1 = new THREE.Mesh(new THREE.PlaneGeometry(0.92, 0.72), shadowDecalMat);
     shadowDecal1.rotation.x = -Math.PI / 2;
     shadowDecal1.position.y = 0.02;
     c1Root.add(shadowDecal1);
 
     const bodyGroup1 = new THREE.Group();
+    const porterFigure = new THREE.Group();
+    porterFigure.name = "kandarPorterFigure";
+    porterFigure.userData.garmentDetail = true;
+    bodyGroup1.add(porterFigure);
     c1Root.add(bodyGroup1);
 
     const createCoolie1Leg = (xOffset: number) => {
       const legGroup = new THREE.Group();
       legGroup.position.set(xOffset, 0.65, 0);
 
-      const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.082, 0.22, 8, 18), rolledTrousersMat);
-      thigh.position.y = -0.18;
-      thigh.castShadow = true;
-      legGroup.add(thigh);
-
-      const cuff = new THREE.Mesh(new THREE.TorusGeometry(0.078, 0.022, 8, 18), rolledTrousersMat);
-      cuff.rotation.x = Math.PI / 2;
-      cuff.position.y = -0.35;
-      legGroup.add(cuff);
+      addRolledShorts(legGroup, Math.sign(xOffset), rolledTrousersMat, trouserBinding);
 
       const kneeCap = new THREE.Mesh(new THREE.SphereGeometry(0.054, 14, 12), skinTannedMat);
       kneeCap.position.set(0, -0.37, 0.008);
@@ -1705,201 +1027,80 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
 
     const leftLeg1 = createCoolie1Leg(-0.14);
     const rightLeg1 = createCoolie1Leg(0.14);
-    bodyGroup1.add(leftLeg1, rightLeg1);
+    porterFigure.add(leftLeg1, rightLeg1);
 
     const torsoGroup1 = new THREE.Group();
     torsoGroup1.position.set(0, 1.05, 0);
-    bodyGroup1.add(torsoGroup1);
+    porterFigure.add(torsoGroup1);
 
-    // Anatomically Contoured Muscular Torso & Samfoo Vest (no cylinder tin-can!)
-    const torsoMesh1 = new THREE.Mesh(
-      this.createAnatomicalTorsoGeometry(0.225, 0.148, 0.82, 0.78, 0.94, 0.038, 0.006),
-      skinTannedMat
-    );
-    torsoMesh1.castShadow = true;
-    torsoGroup1.add(torsoMesh1);
-
-    const vestMesh1 = new THREE.Mesh(
-      this.createAnatomicalTorsoGeometry(0.238, 0.158, 0.78, 0.82, 1.04, 0.038, 0.014),
-      indigoVestMat
-    );
-    vestMesh1.position.set(0, -0.01, 0.005);
-    vestMesh1.castShadow = true;
-    torsoGroup1.add(vestMesh1);
-
-    // Rounded Deltoid Shoulder Caps for Coolie 1 tucked cleanly into shoulder line
-    for (const sx of [-0.215, 0.215]) {
-      const deltoid1 = new THREE.Mesh(new THREE.SphereGeometry(0.072, 16, 14), skinTannedMat);
-      deltoid1.position.set(sx, 0.26, 0);
-      deltoid1.scale.set(0.88, 0.72, 0.88);
-      torsoGroup1.add(deltoid1);
-    }
-
-    const sash1 = new THREE.Mesh(new THREE.CylinderGeometry(0.215, 0.232, 0.14, 24), rolledTrousersMat);
-    sash1.scale.set(1.04, 1.0, 0.72);
-    sash1.position.set(0, -0.32, 0);
-    torsoGroup1.add(sash1);
-
-    // Sweat Towel: Draped naturally around free collar & left chest without sticking off back
-    const towel1 = new THREE.Mesh(new THREE.TorusGeometry(0.135, 0.018, 10, 18, Math.PI * 1.15), sweatTowelMat);
-    towel1.rotation.set(Math.PI / 2 - 0.15, -0.25, 0);
-    towel1.scale.set(1.0, 0.88, 0.82);
-    towel1.position.set(0.0, 0.305, 0.01);
-    torsoGroup1.add(towel1);
-
-    // Subtle front neck-towel drape hugging collar front
-    const towelFrontUpper = new THREE.Mesh(new THREE.CapsuleGeometry(0.020, 0.08, 8, 14), sweatTowelMat);
-    towelFrontUpper.scale.set(1.0, 1.0, 0.32);
-    towelFrontUpper.position.set(-0.075, 0.21, 0.152);
-    towelFrontUpper.rotation.set(0.08, 0, -0.12);
-    torsoGroup1.add(towelFrontUpper);
-
-    const towelFrontLower = new THREE.Mesh(new THREE.CapsuleGeometry(0.019, 0.07, 8, 14), sweatTowelMat);
-    towelFrontLower.scale.set(1.0, 1.0, 0.30);
-    towelFrontLower.position.set(-0.082, 0.12, 0.158);
-    towelFrontLower.rotation.set(0.03, 0, -0.06);
-    torsoGroup1.add(towelFrontLower);
+    addPorterVest(torsoGroup1, true, skinTannedMat, indigoVestMat, indigoFacing);
+    addTuckedWaist(torsoGroup1, rolledTrousersMat, trouserBinding);
+    addWorkTowel(torsoGroup1, true, sweatTowelMat, towelStripe);
 
     // Head group with sculpted cranium & exertion facial features
     const headGroup1 = new THREE.Group();
     headGroup1.position.set(0, 1.60, 0);
-    bodyGroup1.add(headGroup1);
+    porterFigure.add(headGroup1);
 
-    const neck1 = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.086, 0.16, 18), skinTannedMat);
-    neck1.position.y = -0.14;
-    headGroup1.add(neck1);
-
-    const head1 = new THREE.Mesh(this.createSculptedHeadGeometry(0.195), skinTannedMat);
-    head1.castShadow = true;
-    headGroup1.add(head1);
-
-    // Exertion brow ridge
-    const browRidge1 = new THREE.Mesh(new THREE.CapsuleGeometry(0.016, 0.12, 6, 12), facialAccentMat);
-    browRidge1.rotation.z = Math.PI / 2;
-    browRidge1.position.set(0, 0.068, 0.172);
-    headGroup1.add(browRidge1);
-
-    // Sculpted nose bridge & flared nostrils
-    const noseBridge1 = new THREE.Mesh(new THREE.CapsuleGeometry(0.018, 0.055, 6, 12), skinTannedMat);
-    noseBridge1.position.set(0, 0.01, 0.195);
-    noseBridge1.rotation.x = -0.18;
-    headGroup1.add(noseBridge1);
-
-    const nostrils1 = new THREE.Mesh(new THREE.SphereGeometry(0.026, 10, 10), skinTannedMat);
-    nostrils1.scale.set(1.25, 0.65, 0.85);
-    nostrils1.position.set(0, -0.022, 0.202);
-    headGroup1.add(nostrils1);
-
-    // Zygomatic cheekbone planes
-    for (const cx of [-0.11, 0.11]) {
-      const cheek = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 10), skinTannedMat);
-      cheek.position.set(cx, 0.015, 0.155);
-      headGroup1.add(cheek);
-    }
-
-    // Firm clenched jaw line & chin
-    const chin1 = new THREE.Mesh(new THREE.SphereGeometry(0.038, 12, 12), skinTannedMat);
-    chin1.scale.set(1.15, 0.85, 0.95);
-    chin1.position.set(0, -0.135, 0.145);
-    headGroup1.add(chin1);
-
-    const mouthLine1 = new THREE.Mesh(new THREE.CapsuleGeometry(0.008, 0.048, 4, 8), facialAccentMat);
-    mouthLine1.rotation.z = Math.PI / 2;
-    mouthLine1.position.set(0, -0.078, 0.178);
-    headGroup1.add(mouthLine1);
-
-    // Ear lobes
-    for (const ex of [-0.18, 0.18]) {
-      const ear = new THREE.Mesh(new THREE.TorusGeometry(0.034, 0.012, 8, 12, Math.PI * 1.25), skinTannedMat);
-      ear.position.set(ex, 0.01, -0.02);
-      ear.rotation.set(0, ex > 0 ? Math.PI / 2 : -Math.PI / 2, -0.15);
-      headGroup1.add(ear);
-    }
+    headGroup1.add(createHumanPortrait("porter", skinTannedMat));
 
     // Artisan Woven Bamboo Sun Hat
-    const hat1 = createArtisanBambooHat(false);
-    hat1.position.set(0, 0.19, 0);
+    const hat1 = createArtisanBambooHat();
+    hat1.scale.set(0.51, 0.65, 0.51);
+    hat1.rotation.x = -0.040;
+    hat1.position.set(0, 0.166, -0.004);
     headGroup1.add(hat1);
 
     // Articulated Muscular Capsule Arms with Seamless Elbow Joints
-    // Left Arm (Natural counter-swing with sleeve cuff & relaxed hand)
+    // Left arm counter-swings beside the vest.
     const leftArm1 = new THREE.Group();
     leftArm1.position.set(-0.235, 1.31, 0);
 
-    const leftArmUpper1 = new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.22, 8, 18), skinTannedMat);
-    leftArmUpper1.position.set(0, -0.14, 0.03);
-    leftArmUpper1.rotation.x = -0.35;
-    leftArmUpper1.castShadow = true;
-    leftArm1.add(leftArmUpper1);
+    const leftSleevelessArm = limb([
+      [0.026,-0.51,0.25],[0.031,-0.465,0.224],[0.042,-0.405,0.182],
+      [0.054,-0.335,0.133],[0.050,-0.295,0.103],[0.044,-0.263,0.083],
+      [0.048,-0.218,0.065],[0.059,-0.15,0.048],[0.064,-0.085,0.022],
+      [0.066,-0.035,0.009],[0.059,-0.002],[0.044,0.022],[0.020,0.037],
+    ]);
+    blendDeltoidNormals(leftSleevelessArm.geometry,new THREE.Matrix4().makeTranslation(-0.235,0.26,0));
+    leftArm1.add(leftSleevelessArm);
 
-    const leftArmCuff1 = new THREE.Mesh(new THREE.TorusGeometry(0.068, 0.018, 8, 18), indigoVestMat);
-    leftArmCuff1.position.set(0, -0.04, 0.01);
-    leftArm1.add(leftArmCuff1);
-
-    const leftElbowJoint1 = new THREE.Mesh(new THREE.SphereGeometry(0.050, 14, 12), skinTannedMat);
-    leftElbowJoint1.position.set(0, -0.26, 0.08);
-    leftArm1.add(leftElbowJoint1);
-
-    const leftArmForearm1 = new THREE.Mesh(new THREE.CapsuleGeometry(0.052, 0.22, 8, 18), skinTannedMat);
-    leftArmForearm1.position.set(0, -0.37, 0.16);
-    leftArmForearm1.rotation.x = -0.58;
-    leftArmForearm1.castShadow = true;
-    leftArm1.add(leftArmForearm1);
-
-    const handL1 = new THREE.Mesh(new THREE.CapsuleGeometry(0.032, 0.045, 6, 12), skinTannedMat);
-    handL1.scale.set(1.15, 1.0, 0.65);
-    handL1.position.set(0, -0.50, 0.25);
-    handL1.rotation.x = -0.45;
+    const handL1 = createHumanHand(skinTannedMat, -1, "relaxed");
+    handL1.position.set(0, -0.50, 0.248);
+    setHandAxes(handL1, new THREE.Vector3(0, -0.39, -0.921).normalize(), new THREE.Vector3(1,0,0));
     leftArm1.add(handL1);
-    bodyGroup1.add(leftArm1);
+    porterFigure.add(leftArm1);
 
     // Right Arm (Articulated muscular arm & hand locking firmly onto bamboo shoulder pole)
     const rightArm1 = new THREE.Group();
     rightArm1.position.set(0.235, 1.31, 0);
 
-    const rightArmUpper1 = new THREE.Mesh(new THREE.CapsuleGeometry(0.060, 0.18, 8, 18), skinTannedMat);
-    rightArmUpper1.position.set(-0.01, -0.11, 0.03);
-    rightArmUpper1.rotation.set(-0.27, 0, -0.09);
-    rightArmUpper1.castShadow = true;
+    const rightArmUpper1 = limb([
+      [0.028,-0.288],[0.042,-0.271],[0.050,-0.22],[0.061,-0.15],
+      [0.065,-0.09],[0.066,-0.035],[0.059,-0.001],[0.042,0.022],[0.012,0.035],
+    ]);
     rightArm1.add(rightArmUpper1);
+    const rightElbow1 = new THREE.Group();
+    rightElbow1.position.y = -0.274;
+    rightArm1.add(rightElbow1);
+    const elbowCap = new THREE.Mesh(new THREE.SphereGeometry(0.041,18,12),skinTannedMat);
+    const forearm1 = limb([
+      [0.023,-0.289],[0.027,-0.257],[0.036,-0.19],[0.046,-0.126],
+      [0.051,-0.085],[0.05,-0.052],[0.043,-0.017],[0.036,0.007],
+    ]);
+    rightElbow1.add(elbowCap,forearm1);
 
-    const rightArmCuff1 = new THREE.Mesh(new THREE.TorusGeometry(0.068, 0.018, 8, 18), indigoVestMat);
-    rightArmCuff1.position.set(0, -0.04, 0.01);
-    rightArm1.add(rightArmCuff1);
-
-    const rightElbowJoint1 = new THREE.Mesh(new THREE.SphereGeometry(0.050, 14, 12), skinTannedMat);
-    rightElbowJoint1.position.set(-0.02, -0.22, 0.06);
-    rightArm1.add(rightElbowJoint1);
-
-    const rightArmForearm1 = new THREE.Mesh(new THREE.CapsuleGeometry(0.052, 0.20, 8, 18), skinTannedMat);
-    rightArmForearm1.position.set(-0.03, -0.10, 0.16);
-    rightArmForearm1.rotation.set(0.69, 0, 0.06);
-    rightArmForearm1.castShadow = true;
-    rightArm1.add(rightArmForearm1);
-
-    // Articulated Hand wrapping around bamboo pole
-    const handR1Group = new THREE.Group();
-    handR1Group.position.set(-0.04, 0.03, 0.28);
-    handR1Group.rotation.set(0.2, 0.1, -0.2);
-
-    const palmR1 = new THREE.Mesh(new THREE.CapsuleGeometry(0.028, 0.038, 6, 12), skinTannedMat);
-    palmR1.rotation.x = Math.PI / 2;
-    palmR1.scale.set(1.2, 1.0, 0.65);
-    handR1Group.add(palmR1);
-
-    const thumbR1 = new THREE.Mesh(new THREE.CapsuleGeometry(0.011, 0.036, 4, 8), skinTannedMat);
-    thumbR1.position.set(-0.032, 0.015, -0.01);
-    thumbR1.rotation.set(0.2, 0.2, 0.5);
-    handR1Group.add(thumbR1);
-
-    for (let f = 0; f < 4; f++) {
-      const finger = new THREE.Mesh(new THREE.CapsuleGeometry(0.009, 0.042, 4, 8), skinTannedMat);
-      finger.position.set(-0.022 + f * 0.015, -0.018, 0.035);
-      finger.rotation.set(1.2, 0, 0);
-      handR1Group.add(finger);
-    }
-    rightArm1.add(handR1Group);
-    bodyGroup1.add(rightArm1);
+    // The wrist follows a point on the real pole. In its local frame the
+    // four fingers curl around the underside and the thumb closes over them.
+    const rightHand1 = new THREE.Group();
+    rightHand1.position.y = -0.282;
+    rightElbow1.add(rightHand1);
+    const grip = createHumanHand(skinTannedMat, 1, "wrap", 0.0285);
+    setHandAxes(grip, new THREE.Vector3(0,0,1), new THREE.Vector3(0,1,0));
+    rightHand1.add(grip);
+    this.poleWrist.copy(grip.userData.gripCenter).applyQuaternion(grip.quaternion).negate();
+    this.poleWrist.z += 0.275;
+    porterFigure.add(rightArm1);
 
     // Springy Bamboo Shoulder Pole (*Kandar* Rig)
     const poleRig = new THREE.Group();
@@ -1988,6 +1189,8 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
       headGroup: headGroup1,
       leftArm: leftArm1,
       rightArm: rightArm1,
+      rightElbow: rightElbow1,
+      rightHand: rightHand1,
       poleRig,
       bambooPole,
       frontHanger: frontBasketData.hanger,
@@ -1996,20 +1199,26 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
       rearBasket: rearBasketData.basketGroup,
       shadowDecal: shadowDecal1
     };
+    this.posePoleArm();
+    rightArm1.updateMatrix();
+    const armToChest = new THREE.Matrix4().makeTranslation(0,-1.05,0).multiply(rightArm1.matrix);
+    blendDeltoidNormals(rightArmUpper1.geometry,armToChest);
     this.cooliesScene.add(c1Root);
 
     // 2.2 Coolie 2 (Dock Cargo Lifter & Procedural Spice Crate)
     const c2Root = new THREE.Group();
     c2Root.name = "coolie2CargoLifter";
-    c2Root.position.set(-1.15, 0.775, -1.40);
+    c2Root.position.set(-1.15, 0, -1.40);
     c2Root.rotation.y = 0.15; // Angled toward bumboat dock
 
-    const shadowDecal2 = new THREE.Mesh(new THREE.CircleGeometry(0.55, 16), shadowDecalMat);
+    const shadowDecal2 = new THREE.Mesh(new THREE.PlaneGeometry(0.99, 0.74), shadowDecalMat);
     shadowDecal2.rotation.x = -Math.PI / 2;
     shadowDecal2.position.y = 0.02;
     c2Root.add(shadowDecal2);
 
     const bodyGroup2 = new THREE.Group();
+    bodyGroup2.name = "cargoLifterFigure";
+    bodyGroup2.userData.garmentDetail = true;
     c2Root.add(bodyGroup2);
 
     const hips2 = new THREE.Group();
@@ -2020,213 +1229,104 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
       const legGroup = new THREE.Group();
       legGroup.position.set(xOffset, 0, 0);
 
-      const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.084, 0.22, 8, 18), rolledTrousersMat);
-      thigh.position.y = -0.17;
-      thigh.castShadow = true;
-      legGroup.add(thigh);
+      addRolledShorts(legGroup, Math.sign(xOffset), rolledTrousersMat, trouserBinding);
 
-      const cuff = new THREE.Mesh(new THREE.TorusGeometry(0.080, 0.022, 8, 18), rolledTrousersMat);
-      cuff.rotation.x = Math.PI / 2;
-      cuff.position.y = -0.34;
-      legGroup.add(cuff);
-
-      // Frayed shorts hem fringe
-      const fringe = new THREE.Mesh(new THREE.TorusGeometry(0.084, 0.012, 6, 16), sweatTowelMat);
-      fringe.rotation.x = Math.PI / 2;
-      fringe.position.y = -0.34;
-      legGroup.add(fringe);
-
+      const knee = new THREE.Group();
+      knee.position.y = -0.36;
+      legGroup.add(knee);
       const kneeCap2 = new THREE.Mesh(new THREE.SphereGeometry(0.056, 14, 12), skinTannedMat);
-      kneeCap2.position.set(0, -0.36, 0.008);
-      legGroup.add(kneeCap2);
+      kneeCap2.position.z = 0.008;
+      knee.add(kneeCap2);
 
       const shin = new THREE.Mesh(new THREE.CapsuleGeometry(0.058, 0.22, 8, 18), skinTannedMat);
-      shin.position.y = -0.50;
+      shin.position.y = -0.14;
       shin.castShadow = true;
-      legGroup.add(shin);
+      knee.add(shin);
 
       const foot = new THREE.Mesh(new THREE.CapsuleGeometry(0.046, 0.11, 8, 14), skinTannedMat);
       foot.rotation.x = Math.PI / 2;
       foot.scale.set(1.15, 1.0, 0.68);
-      foot.position.set(0, -0.63, 0.04);
-      legGroup.add(foot);
+      foot.position.set(0, -0.27, 0);
+      foot.geometry.translate(0, 0.035, 0);
+      knee.add(foot);
 
-      return legGroup;
+      return { leg: legGroup, knee, foot };
     };
 
     const leftLeg2 = createCoolie2Leg(-0.15);
     const rightLeg2 = createCoolie2Leg(0.15);
-    hips2.add(leftLeg2, rightLeg2);
+    hips2.add(leftLeg2.leg, rightLeg2.leg);
 
     const torsoGroup2 = new THREE.Group();
     torsoGroup2.position.set(0, 0.40, 0);
     hips2.add(torsoGroup2);
 
-    // Anatomically Contoured Muscular Torso & Samfoo Vest for Coolie 2
-    const torsoMesh2 = new THREE.Mesh(
-      this.createAnatomicalTorsoGeometry(0.235, 0.154, 0.82, 0.78, 0.94, 0.042, 0.006),
-      skinTannedMat
-    );
-    torsoMesh2.castShadow = true;
-    torsoGroup2.add(torsoMesh2);
-
-    const vestMesh2 = new THREE.Mesh(
-      this.createAnatomicalTorsoGeometry(0.248, 0.164, 0.78, 0.82, 1.04, 0.042, 0.014),
-      indigoVestMat
-    );
-    vestMesh2.position.set(0, -0.01, 0.005);
-    vestMesh2.castShadow = true;
-    torsoGroup2.add(vestMesh2);
-
-    // Rounded Deltoid Shoulder Caps for Coolie 2 tucked cleanly into shoulder line
-    for (const sx of [-0.22, 0.22]) {
-      const deltoid2 = new THREE.Mesh(new THREE.SphereGeometry(0.074, 16, 14), skinTannedMat);
-      deltoid2.position.set(sx, 0.26, 0);
-      deltoid2.scale.set(0.88, 0.72, 0.88);
-      torsoGroup2.add(deltoid2);
-    }
-
-    const sash2 = new THREE.Mesh(new THREE.CylinderGeometry(0.225, 0.242, 0.14, 24), rolledTrousersMat);
-    sash2.scale.set(1.04, 1.0, 0.72);
-    sash2.position.set(0, -0.32, 0);
-    torsoGroup2.add(sash2);
-
-    // Waist Towel: Tucked soft cloth fold with cascading rounded tails
-    const sweatRagFold = new THREE.Mesh(new THREE.CapsuleGeometry(0.036, 0.07, 8, 14), sweatTowelMat);
-    sweatRagFold.scale.set(1.15, 1.0, 0.45);
-    sweatRagFold.position.set(0.16, -0.28, 0.165);
-    sweatRagFold.rotation.z = -0.15;
-    torsoGroup2.add(sweatRagFold);
-
-    const sweatRagTail = new THREE.Mesh(new THREE.CapsuleGeometry(0.034, 0.17, 8, 14), sweatTowelMat);
-    sweatRagTail.scale.set(1.15, 1.0, 0.36);
-    sweatRagTail.position.set(0.18, -0.43, 0.172);
-    sweatRagTail.rotation.set(0.15, 0, -0.18);
-    torsoGroup2.add(sweatRagTail);
-
-    const sweatRagUnder = new THREE.Mesh(new THREE.CapsuleGeometry(0.030, 0.13, 8, 14), sweatTowelMat);
-    sweatRagUnder.scale.set(1.15, 1.0, 0.35);
-    sweatRagUnder.position.set(0.15, -0.41, 0.162);
-    sweatRagUnder.rotation.set(0.12, 0, -0.10);
-    torsoGroup2.add(sweatRagUnder);
+    addPorterVest(torsoGroup2, false, skinTannedMat, indigoVestMat, indigoFacing);
+    addTuckedWaist(torsoGroup2, rolledTrousersMat, trouserBinding);
+    addWorkTowel(torsoGroup2, false, sweatTowelMat, towelStripe);
 
     const headGroup2 = new THREE.Group();
     headGroup2.position.set(0, 0.56, 0);
     torsoGroup2.add(headGroup2);
 
-    const neck2 = new THREE.Mesh(new THREE.CylinderGeometry(0.074, 0.088, 0.16, 18), skinTannedMat);
-    neck2.position.y = -0.14;
-    headGroup2.add(neck2);
-
-    const head2 = new THREE.Mesh(this.createSculptedHeadGeometry(0.195), skinTannedMat);
-    head2.castShadow = true;
-    headGroup2.add(head2);
+    headGroup2.add(createHumanPortrait("foreman", skinTannedMat));
 
     // Red cloth headband
-    const headband2 = new THREE.Mesh(new THREE.TorusGeometry(0.192, 0.020, 8, 22), redHeadbandMat);
+    const headband2 = new THREE.Mesh(new THREE.TorusGeometry(0.081, 0.006, 8, 32), redHeadbandMat);
     headband2.rotation.x = Math.PI / 2;
-    headband2.scale.set(0.95, 1.0, 1.0);
-    headband2.position.set(0, 0.045, 0.01);
+    headband2.scale.set(0.93, 1.18, 1.0);
+    headband2.position.set(0, 0.043, -0.002);
     headGroup2.add(headband2);
 
     // Tilted Artisan Woven Bamboo Sun Hat
-    const hat2 = createArtisanBambooHat(true);
-    hat2.rotation.x = 0.28; // Tilted back
-    hat2.position.set(0, 0.19, -0.05);
+    const hat2 = createArtisanBambooHat();
+    hat2.rotation.x = -0.075;
+    hat2.scale.set(0.51, 0.65, 0.51);
+    hat2.position.set(0, 0.166, -0.012);
     headGroup2.add(hat2);
-
-    // Inward-furrowed brow ridges
-    for (const [bx, bRotZ] of [[-0.052, 0.22], [0.052, -0.22]]) {
-      const furrow = new THREE.Mesh(new THREE.CapsuleGeometry(0.014, 0.055, 6, 10), facialAccentMat);
-      furrow.position.set(bx, 0.072, 0.172);
-      furrow.rotation.set(0.15, 0, Math.PI / 2 + bRotZ);
-      headGroup2.add(furrow);
-    }
-
-    // Chiseled nasal ridge
-    const nose2 = new THREE.Mesh(new THREE.CapsuleGeometry(0.018, 0.055, 6, 12), skinTannedMat);
-    nose2.position.set(0, 0.015, 0.196);
-    nose2.rotation.x = -0.18;
-    headGroup2.add(nose2);
-
-    // Zygomatic cheekbones
-    for (const cx of [-0.11, 0.11]) {
-      const cheek = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 10), skinTannedMat);
-      cheek.position.set(cx, 0.020, 0.155);
-      headGroup2.add(cheek);
-    }
-
-    // Open exertion mouth cavity
-    const mouthCavity = new THREE.Mesh(new THREE.CapsuleGeometry(0.012, 0.036, 4, 8), facialAccentMat);
-    mouthCavity.rotation.z = Math.PI / 2;
-    mouthCavity.position.set(0, -0.082, 0.180);
-    headGroup2.add(mouthCavity);
-
-    // Sculpted jaw & ears
-    const chin2 = new THREE.Mesh(new THREE.SphereGeometry(0.038, 12, 12), skinTannedMat);
-    chin2.scale.set(1.15, 0.85, 0.95);
-    chin2.position.set(0, -0.135, 0.145);
-    headGroup2.add(chin2);
-
-    for (const ex of [-0.18, 0.18]) {
-      const ear = new THREE.Mesh(new THREE.TorusGeometry(0.034, 0.012, 8, 12, Math.PI * 1.25), skinTannedMat);
-      ear.position.set(ex, 0.01, -0.02);
-      ear.rotation.set(0, ex > 0 ? Math.PI / 2 : -Math.PI / 2, 0);
-      headGroup2.add(ear);
-    }
 
     // Articulated Muscular Capsule Arms & Hands hooking into crate handles
     const createCoolie2Arm = (xOffset: number) => {
       const armGroup = new THREE.Group();
       armGroup.position.set(xOffset, 0.28, 0);
 
-      const upperArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.064, 0.22, 8, 18), skinTannedMat);
-      upperArm.position.y = -0.16;
+      // Radius measurements run from wrist to elbow and biceps to shoulder.
+      // Both ends taper into the neighbouring joint when the hands take weight.
+      const upperArm = limb([[0.025,-0.316],[0.043,-0.291],[0.049,-0.25],[0.061,-0.173],
+        [0.066,-0.103],[0.069,-0.052],[0.059,-0.011],[0.038,0.016],[0.008,0.024]]);
       upperArm.castShadow = true;
       armGroup.add(upperArm);
 
-      const sleeveCuff = new THREE.Mesh(new THREE.TorusGeometry(0.070, 0.018, 8, 18), indigoVestMat);
-      sleeveCuff.position.set(0, -0.05, 0);
-      armGroup.add(sleeveCuff);
-
-      const elbowJoint = new THREE.Mesh(new THREE.SphereGeometry(0.058, 14, 12), skinTannedMat);
-      elbowJoint.position.set(0, -0.30, 0.02);
-      armGroup.add(elbowJoint);
-
-      const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.054, 0.22, 8, 18), skinTannedMat);
-      forearm.position.set(0, -0.45, 0.08);
-      forearm.rotation.x = -0.32;
+      const elbow = new THREE.Group();
+      elbow.position.y = -0.30;
+      armGroup.add(elbow);
+      const elbowJoint = new THREE.Mesh(new THREE.SphereGeometry(0.043, 16, 12), skinTannedMat);
+      elbow.add(elbowJoint);
+      const forearm = limb([[0.026,-0.332],[0.030,-0.295],[0.036,-0.228],[0.048,-0.150],
+        [0.055,-0.093],[0.053,-0.049],[0.040,-0.010],[0.032,0.008]]);
       forearm.castShadow = true;
-      armGroup.add(forearm);
+      elbow.add(forearm);
 
-      // Articulated hand hooking into crate rope handles
       const handGroup = new THREE.Group();
-      handGroup.position.set(0, -0.62, 0.15);
+      handGroup.position.y = -0.345;
 
-      const palm = new THREE.Mesh(new THREE.CapsuleGeometry(0.030, 0.042, 6, 12), skinTannedMat);
-      palm.rotation.x = Math.PI / 2;
-      palm.scale.set(1.2, 1.0, 0.65);
-      handGroup.add(palm);
-
-      const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.011, 0.036, 4, 8), skinTannedMat);
-      thumb.position.set(xOffset > 0 ? -0.035 : 0.035, 0.015, -0.01);
-      thumb.rotation.set(0.2, xOffset > 0 ? 0.3 : -0.3, xOffset > 0 ? 0.6 : -0.6);
-      handGroup.add(thumb);
-
-      for (let f = 0; f < 4; f++) {
-        const finger = new THREE.Mesh(new THREE.CapsuleGeometry(0.009, 0.042, 4, 8), skinTannedMat);
-        finger.position.set((xOffset > 0 ? -0.024 : 0.024) + (xOffset > 0 ? f * 0.016 : -f * 0.016), -0.018, 0.035);
-        finger.rotation.set(1.1, 0, 0);
-        handGroup.add(finger);
-      }
-      armGroup.add(handGroup);
-
-      return armGroup;
+      const side = xOffset > 0 ? 1 : -1;
+      const gripping = createHumanHand(skinTannedMat, side, "hook", 0.0125);
+      const loose = createHumanHand(skinTannedMat, side, "relaxed");
+      gripping.rotation.y = -side * Math.PI / 2;
+      gripping.geometry.morphAttributes.position = [loose.geometry.getAttribute("position") as THREE.BufferAttribute];
+      gripping.geometry.morphAttributes.normal = [loose.geometry.getAttribute("normal") as THREE.BufferAttribute];
+      loose.geometry.dispose();
+      gripping.updateMorphTargets();
+      handGroup.add(gripping);
+      this.gripHands.push(gripping);
+      elbow.add(handGroup);
+      return { shoulder: armGroup, elbow, hand: handGroup };
     };
 
     const leftArm2 = createCoolie2Arm(-0.215);
     const rightArm2 = createCoolie2Arm(0.215);
-    torsoGroup2.add(leftArm2, rightArm2);
+    torsoGroup2.add(leftArm2.shoulder, rightArm2.shoulder);
 
     // Dedicated Procedural Wooden Spice Crate Prop
     // Dimensions strictly 0.65 x 0.42 x 0.46 preserving crateRearZ = 0.22 and bottom clearance
@@ -2266,16 +1366,33 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
     strapBottom.position.y = -0.12;
     crateMesh.add(strapBottom);
 
-    // Rope handles with forged iron mounting eyelets
-    for (const hx of [-0.34, 0.34]) {
-      const handleMesh = new THREE.Mesh(new THREE.TorusGeometry(0.09, 0.02, 6, 12), hempRopeMat);
-      handleMesh.rotation.y = Math.PI / 2;
-      handleMesh.position.set(hx, 0.06, 0);
-      crateMesh.add(handleMesh);
-
-      const eyelet = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.06, 0.05), ironCornerMat);
-      eyelet.position.set(hx, 0.06, 0);
-      crateMesh.add(eyelet);
+    // Two spliced bail handles, each secured through a pair of eyes on the
+    // crate wall. The straight middle section seats the four finger pads.
+    for (const side of [-1, 1]) {
+      const ropeShape = (underLoad: boolean) => {
+        const top = underLoad ? 0.144 : -0.013;
+        const points = [
+          [0.337,0.065,-0.109], [0.355,0.066,-0.096], [0.377,top,-0.056],
+          [0.383,top,-0.037], [0.383,top,0], [0.383,top,0.037],
+          [0.377,top,0.056], [0.355,0.066,0.096], [0.337,0.065,0.109],
+        ].map(([x,y,z]) => new THREE.Vector3(side*x,y,z));
+        return new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points), 40, 0.0125, 10, false);
+      };
+      const rope = ropeShape(true), slack = ropeShape(false);
+      rope.morphAttributes.position = [slack.getAttribute("position") as THREE.BufferAttribute];
+      rope.morphAttributes.normal = [slack.getAttribute("normal") as THREE.BufferAttribute];
+      slack.dispose();
+      const loop = new THREE.Mesh(rope, hempRopeMat);
+      loop.name = side < 0 ? "Left rope handle" : "Right rope handle";
+      loop.castShadow = true;
+      crateMesh.add(loop);
+      this.crateLoops.push(loop);
+      for (const z of [-0.109, 0.109]) {
+        const eyelet = new THREE.Mesh(new THREE.TorusGeometry(0.017, 0.0045, 8, 18), ironCornerMat);
+        eyelet.rotation.y = Math.PI / 2;
+        eyelet.position.set(side * 0.336, 0.065, z);
+        crateMesh.add(eyelet);
+      }
     }
 
     const stencilMark = new THREE.Mesh(
@@ -2289,12 +1406,20 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
       root: c2Root,
       bodyGroup: bodyGroup2,
       hips: hips2,
-      leftLeg: leftLeg2,
-      rightLeg: rightLeg2,
+      leftLeg: leftLeg2.leg,
+      rightLeg: rightLeg2.leg,
+      leftKnee: leftLeg2.knee,
+      rightKnee: rightLeg2.knee,
+      leftFoot: leftLeg2.foot,
+      rightFoot: rightLeg2.foot,
       torsoGroup: torsoGroup2,
       headGroup: headGroup2,
-      leftArm: leftArm2,
-      rightArm: rightArm2,
+      leftArm: leftArm2.shoulder,
+      rightArm: rightArm2.shoulder,
+      leftElbow: leftArm2.elbow,
+      rightElbow: rightArm2.elbow,
+      leftHand: leftArm2.hand,
+      rightHand: rightArm2.hand,
       crateMesh,
       shadowDecal: shadowDecal2
     };
@@ -2348,11 +1473,11 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
     });
     const otterEyeMat = new THREE.MeshBasicMaterial({ color: 0x0a0808 });
 
-    // 3.1 Perched Little Egret on North Bank Curb (5.20, 1.275, -1.05)
+    // The north coping is 1.275 m high. Keep the perch outside the bridge deck.
     this.perchedEgretGroup = new THREE.Group();
     this.perchedEgretGroup.name = "perchedLittleEgret";
-    this.perchedEgretGroup.position.set(5.20, 1.275, -1.05);
-    this.perchedEgretGroup.rotation.y = 2.45; // Facing southwest towards river and bridge
+    this.perchedEgretGroup.position.set(27.4, 1.275, quay.northWater - 0.12);
+    this.perchedEgretGroup.rotation.y = -0.65;
 
     // Stilt legs & feet on granite curb
     for (const lx of [-0.035, 0.035]) {
@@ -2462,11 +1587,20 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
 
     this.wildlifeScene.add(this.perchedEgretGroup);
 
-    // 3.2 Wading Little Egret in South Bank Shallows (-8.80, 0.06, 4.80)
+    // A half-submerged ledge against the south retaining wall, clear of the
+    // moored lighter. Its flat cap is twelve centimetres below mean water.
+    const shelf = new THREE.Mesh(new THREE.CylinderGeometry(0.67, 1.18, .70, 10),
+      new THREE.MeshStandardMaterial({color: 0x65675a, map: getSurfaceFinish("limestone"), roughness: .94}));
+    shelf.name = "egretTidalLedge";
+    shelf.position.set(16.6, quay.waterY - .12 - .35, quay.southWater - .67);
+    shelf.scale.set(1.35, 1, 1);
+    shelf.rotation.y = .31;
+    shelf.receiveShadow = true;
+    this.wildlifeScene.add(shelf);
     this.wadingEgretGroup = new THREE.Group();
     this.wadingEgretGroup.name = "wadingLittleEgret";
-    this.wadingEgretGroup.position.set(-8.80, 0.06, 4.80);
-    this.wadingEgretGroup.rotation.y = -0.45; // Facing northeast towards open channel
+    this.wadingEgretGroup.position.set(shelf.position.x, shelf.position.y + .35, shelf.position.z - .18);
+    this.wadingEgretGroup.rotation.y = 2.69;
 
     for (const lx of [-0.035, 0.035]) {
       const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.009, 0.32, 8), egretLegMat);
@@ -2576,24 +1710,21 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
       const bodyPivot = new THREE.Group();
       otterGroup.add(bodyPivot);
 
-      const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 0.20, 10), otterFurMat);
-      chest.rotation.x = Math.PI / 2;
-      bodyPivot.add(chest);
-
-      const throatBelly = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.085, 0.18, 10), otterBellyMat);
-      throatBelly.rotation.x = Math.PI / 2;
-      throatBelly.position.set(0, -0.015, 0);
+      const profile = [
+        [0.008, -0.41], [0.063, -0.35], [0.086, -0.26], [0.10, -0.13],
+        [0.096, -0.03], [0.077, 0.08], [0.047, 0.14], [0.005, 0.17]
+      ];
+      const torso = new THREE.Mesh(
+        new THREE.LatheGeometry(profile.map(([radius, z]) => new THREE.Vector2(radius, z)), 18),
+        otterFurMat
+      );
+      torso.rotation.x = Math.PI / 2;
+      torso.scale.z = 0.84;
+      bodyPivot.add(torso);
+      const throatBelly = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), otterBellyMat);
+      throatBelly.scale.set(0.061, 0.041, 0.115);
+      throatBelly.position.set(0, -0.040, 0.025);
       bodyPivot.add(throatBelly);
-
-      const midTorso = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.08, 0.20, 10), otterFurMat);
-      midTorso.rotation.x = Math.PI / 2;
-      midTorso.position.set(0, 0, -0.16);
-      bodyPivot.add(midTorso);
-
-      const pelvis = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.065, 0.16, 10), otterFurMat);
-      pelvis.rotation.x = Math.PI / 2;
-      pelvis.position.set(0, 0, -0.32);
-      bodyPivot.add(pelvis);
 
       // Paws
       for (const px of [-0.09, 0.09]) {
@@ -2611,7 +1742,14 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
       tailPivot.position.set(0, 0, -0.40);
       bodyPivot.add(tailPivot);
 
-      const tail = new THREE.Mesh(new THREE.ConeGeometry(0.065, 0.36, 8), otterFurMat);
+      const tailProfile = [
+        [0.063, -0.18], [0.060, -0.13], [0.048, -0.04],
+        [0.032, 0.07], [0.013, 0.15], [0.002, 0.19]
+      ];
+      const tail = new THREE.Mesh(
+        new THREE.LatheGeometry(tailProfile.map(([radius, z]) => new THREE.Vector2(radius, z)), 14),
+        otterFurMat
+      );
       tail.rotation.x = -Math.PI / 2;
       tail.position.set(0, 0, -0.18);
       tailPivot.add(tail);
@@ -2625,11 +1763,13 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
       cranium.scale.set(0.9, 0.8, 1.0);
       headPivot.add(cranium);
 
-      const muzzle = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.045, 0.065), otterBellyMat);
+      const muzzle = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 10), otterBellyMat);
+      muzzle.scale.set(0.047, 0.029, 0.041);
       muzzle.position.set(0, -0.02, 0.07);
       headPivot.add(muzzle);
 
-      const nose = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.018, 0.02), otterNoseMat);
+      const nose = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 10), otterNoseMat);
+      nose.scale.set(0.016, 0.011, 0.014);
       nose.position.set(0, 0.005, 0.105);
       headPivot.add(nose);
 
@@ -2812,11 +1952,13 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
     cranium.scale.set(0.9, 0.8, 1.0);
     this.peekingOtterHeadPivot.add(cranium);
 
-    const muzzle = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.04, 0.06), otterBellyMat);
+    const muzzle = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 10), otterBellyMat);
+    muzzle.scale.set(0.044, 0.026, 0.038);
     muzzle.position.set(0, -0.02, 0.065);
     this.peekingOtterHeadPivot.add(muzzle);
 
-    const nose = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.016, 0.02), otterNoseMat);
+    const nose = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 10), otterNoseMat);
+    nose.scale.set(0.014, 0.010, 0.012);
     nose.position.set(0, 0.005, 0.10);
     this.peekingOtterHeadPivot.add(nose);
 
@@ -3047,37 +2189,28 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
     this.steamParticles.geometry.attributes.position.needsUpdate = true;
 
     // 5.2 Guest 1 (Sipping Tea 2-Bone Kinematics, 8.0s loop)
-    const s = time % 8.0;
-    if (s < 2.5) {
-      // Phase 1: Idle listening pose
-      this.guest1ShoulderPivot.rotation.x = -0.30;
-      this.guest1ElbowPivot.rotation.x = 0.60;
-      this.guest1Head.rotation.x = 0.0;
-    } else if (s < 4.0) {
-      // Phase 2: Smooth lifting cup to lips
-      const u = (s - 2.5) / 1.5;
-      const ease = u * u * (3.0 - 2.0 * u);
-      this.guest1ShoulderPivot.rotation.x = -0.30 - 0.55 * ease;
-      this.guest1ElbowPivot.rotation.x = 0.60 + 0.75 * ease;
-      this.guest1Head.rotation.x = 0.08 * ease;
-    } else if (s < 5.5) {
-      // Phase 3: Sipping tea with subtle breathing and tilt
-      this.guest1ShoulderPivot.rotation.x = -0.85;
-      this.guest1ElbowPivot.rotation.x = 1.35;
-      this.guest1Head.rotation.x = -0.06 + Math.sin(time * 3.0) * 0.015;
-    } else if (s < 7.0) {
-      // Phase 4: Smoothly lowering cup
-      const u = (s - 5.5) / 1.5;
-      const ease = u * u * (3.0 - 2.0 * u);
-      this.guest1ShoulderPivot.rotation.x = -0.85 + 0.55 * ease;
-      this.guest1ElbowPivot.rotation.x = 1.35 - 0.75 * ease;
-      this.guest1Head.rotation.x = -0.06 * (1.0 - ease) + 0.04 * Math.sin(u * Math.PI);
-    } else {
-      // Phase 5: Idle pause
-      this.guest1ShoulderPivot.rotation.x = -0.30;
-      this.guest1ElbowPivot.rotation.x = 0.60;
-      this.guest1Head.rotation.x = 0.0;
-    }
+    const phase = time % 8;
+    const sip = THREE.MathUtils.smoothstep(phase, 2.5, 4) * (1 - THREE.MathUtils.smoothstep(phase, 5.5, 7));
+    // Two links reach the cup from the tabletop to the lips. The sleeve stays
+    // attached to the upper arm while the forearm folds toward the face.
+    const outward = THREE.MathUtils.lerp(-0.028, -0.175, sip);
+    const forward = THREE.MathUtils.lerp(0.30, 0.127, sip);
+    const rise = THREE.MathUtils.lerp(-0.15, 0.233, sip);
+    const tilt = -0.18 * sip;
+    const cy = this.cupOffset.y * Math.cos(tilt) - this.cupOffset.z * Math.sin(tilt);
+    const cz = this.cupOffset.y * Math.sin(tilt) + this.cupOffset.z * Math.cos(tilt);
+    this.armReach.set(outward - this.cupOffset.x, rise - cy, forward - cz);
+    this.elbowDirection.set(0.20, -0.14, 0.22);
+    this.poseArm(this.guest1ShoulderPivot, this.guest1ElbowPivot, 0.28, Math.hypot(0.25, 0.025), Math.atan2(0.025, 0.25));
+    this.guest1Cup.quaternion.copy(this.guest1ShoulderPivot.quaternion).multiply(this.guest1ElbowPivot.quaternion).invert();
+    this.guest1Cup.rotateX(tilt);
+    // Eyes start finding the rim before the shoulder lifts. The slower neck
+    // movement unloads the eyes, then eases away to preserve lip contact.
+    const headFocus = THREE.MathUtils.smootherstep(phase, 1.91, 2.44)
+      * (1 - THREE.MathUtils.smootherstep(phase, 7.17, 7.63));
+    this.guest1Head.rotation.set(
+      headFocus * (.55 * (1 - sip) * (1 + .60 * sip) - .025 * sip),
+      headFocus * .22 * (1 - sip), 0, "YXZ");
 
     // 5.3 Guest 2 (3-Bone Rattan Fan Waving Kinematics: 1.2 Hz)
     const fanPeriod = 12.0;
@@ -3090,7 +2223,6 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
       this.guest2WristPivot.rotation.y = Math.cos(time * omegaFan) * 0.10;
       this.guest2ElbowPivot.rotation.x = -0.40 + Math.sin(time * (omegaFan * 0.5)) * 0.12;
       this.guest2ShoulderPivot.rotation.x = -0.25 + Math.cos(time * (omegaFan * 0.5)) * 0.05;
-      this.guest2Head.rotation.y = Math.sin(time * 0.8) * 0.06;
     } else {
       // Periodic rest pause: rest fan on knee, nod head
       const pRest = (fCycle - 9.5) / 2.5;
@@ -3098,8 +2230,73 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
       this.guest2WristPivot.rotation.z = 0.15 * (1.0 - restEase);
       this.guest2ElbowPivot.rotation.x = -0.40 - 0.20 * restEase;
       this.guest2ShoulderPivot.rotation.x = -0.25 - 0.15 * restEase;
-      this.guest2Head.rotation.y = Math.sin(time * 1.5) * 0.14 * restEase;
     }
+    // The elder's eyes hold contact even as his head moves with the fan.
+    this.guest2Head.rotation.y = Math.sin(time * .8) * .06;
+    this.guest2Head.rotation.x = .025 * headFocus * (1 - sip);
+    this.cupRimWorld.copy(this.cupOffset);
+    this.cupRimWorld.y += .021;
+    this.cupRimWorld.z += .036;
+    this.guest1Cup.localToWorld(this.cupRimWorld);
+    this.guest2Gaze.eyeLine.getWorldPosition(this.faceTargetWorld);
+    const cupFocus = THREE.MathUtils.smootherstep(phase, 1.83, 2.10)
+      * (1 - THREE.MathUtils.smootherstep(phase, 7.12, 7.47));
+    this.guest1Gaze.lookAt(this.faceTargetWorld, this.cupRimWorld, cupFocus, this.blink(time, 6.37, 1.12));
+    this.guest1Gaze.eyeLine.getWorldPosition(this.faceTargetWorld);
+    this.guest2Gaze.lookAt(this.faceTargetWorld, this.cupRimWorld, 0, this.blink(time, 5.71, 2.85));
+  }
+
+  private blink(time: number, period: number, onset: number) {
+    const t = (time + period - onset) % period;
+    return THREE.MathUtils.smoothstep(t, 0, .076) * (1 - THREE.MathUtils.smoothstep(t, .092, .228));
+  }
+
+  // Solve the elbow on the requested side of the shoulder-to-hand line.
+  // The wrist remains exactly two fixed link lengths from the shoulder.
+  private poseArm(shoulder: THREE.Group, joint: THREE.Group, upper: number, lower: number, wristPitch = 0) {
+    const reach = this.armReach, elbow = this.elbowDirection;
+    const distance = THREE.MathUtils.clamp(reach.length(), Math.abs(upper - lower) + 0.00001, upper + lower - 0.00001);
+    const along = (upper * upper - lower * lower + distance * distance) / (2 * distance);
+    reach.normalize();
+    elbow.addScaledVector(reach, -elbow.dot(reach)).normalize()
+      .multiplyScalar(Math.sqrt(Math.max(0, upper * upper - along * along))).addScaledVector(reach, along);
+    reach.multiplyScalar(distance).sub(elbow).normalize();
+    elbow.normalize();
+    const bend = Math.acos(THREE.MathUtils.clamp(reach.dot(elbow), -1, 1));
+    const normal = this.armNormal.crossVectors(reach, elbow).normalize();
+    elbow.negate();
+    this.armForward.crossVectors(normal, elbow);
+    shoulder.quaternion.setFromRotationMatrix(this.armFrame.makeBasis(normal, elbow, this.armForward));
+    joint.rotation.x = wristPitch - bend;
+  }
+
+  private posePoleArm() {
+    const porter = this.coolie1;
+    this.armReach.copy(this.poleWrist).applyQuaternion(porter.poleRig.quaternion)
+      .add(porter.poleRig.position).sub(porter.rightArm.position);
+    this.elbowDirection.set(0.16,-0.28,0.04);
+    this.poseArm(porter.rightArm, porter.rightElbow, 0.274,0.282);
+    porter.rightHand.quaternion.copy(porter.rightArm.quaternion).multiply(porter.rightElbow.quaternion)
+      .invert().multiply(porter.poleRig.quaternion);
+  }
+
+  private poseCrateArm(side: number, shoulder: THREE.Group, elbow: THREE.Group, hand: THREE.Group, grip: number) {
+    const lifter = this.coolie2, crate = lifter.crateMesh;
+    // The fingers arrive around the slack bail before it takes the weight.
+    const taut = THREE.MathUtils.smoothstep(grip, 0.80, 1);
+    const handIndex = side < 0 ? 0 : 1;
+    this.gripHands[handIndex].morphTargetInfluences![0] = 1 - THREE.MathUtils.smoothstep(grip, 0.67, 0.94);
+    this.crateLoops[handIndex].morphTargetInfluences![0] = 1 - taut;
+    const handleY = THREE.MathUtils.lerp(-0.013, 0.144, taut);
+    const target = this.handleTarget.set(side * (0.383 + 0.0265), handleY + 0.084, 0)
+      .applyQuaternion(crate.quaternion).add(crate.position)
+      .sub(lifter.hips.position).sub(lifter.torsoGroup.position)
+      .applyQuaternion(this.toTorso).sub(shoulder.position);
+    this.armReach.set(side * 0.031, -0.575, side > 0 ? 0.21 : 0.14).lerp(target, grip);
+    this.elbowDirection.set(side * 0.21, -0.26, -0.13);
+    this.poseArm(shoulder, elbow, 0.30, 0.345);
+    hand.quaternion.copy(lifter.torsoGroup.quaternion).multiply(shoulder.quaternion)
+      .multiply(elbow.quaternion).invert().multiply(crate.quaternion);
   }
 
   private updateCoolies(time: number, delta: number): void {
@@ -3127,6 +2324,8 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
     this.coolie1.poleRig.position.y = 1.38 + torsoBob * 0.5;
     this.coolie1.poleRig.rotation.x = polePitch;
     this.coolie1.poleRig.rotation.z = this.coolie1.bodyGroup.rotation.z;
+
+    this.posePoleArm();
 
     // Basket vertical bounce (elastic cable delay phase = 0.85 rad)
     const basketBob = Math.sin(stridePhase * 2 - 0.85) * 0.040;
@@ -3176,10 +2375,6 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
     this.coolie1.root.position.z = currentZ;
     this.coolie1.root.rotation.y = targetYaw;
 
-    // Elevation ramp between pier deck (0.775) and cobblestone quay (1.00)
-    const zNorm = THREE.MathUtils.clamp((-currentZ - 3.40) / 0.50, 0.0, 1.0);
-    this.coolie1.root.position.y = 0.775 + 0.225 * zNorm;
-
     // 5.5 Coolie 2: Periodic Crate Bending & Lifting Posture Animation (12.0s period)
     const cratePeriod = 12.0;
     const sCrate = (time % cratePeriod) / cratePeriod;
@@ -3193,11 +2388,6 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
       this.coolie2.torsoGroup.rotation.y = 0.0;
       this.coolie2.headGroup.rotation.y = Math.sin(time * 0.8) * 0.12;
 
-      this.coolie2.rightArm.rotation.x = -0.52 + Math.sin(time * 2.5) * 0.08;
-      this.coolie2.rightArm.rotation.z = -0.10;
-      this.coolie2.leftArm.rotation.x = -0.22;
-      this.coolie2.leftArm.rotation.z = 0.08;
-
       this.coolie2.crateMesh.position.y = deckCrateY;
       this.coolie2.crateMesh.rotation.y = 0.0;
     } else if (sCrate < 0.44) {
@@ -3210,11 +2400,6 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
       this.coolie2.torsoGroup.rotation.y = 0.0;
       this.coolie2.headGroup.rotation.y = 0.0;
 
-      this.coolie2.leftArm.rotation.x = -0.22 - 0.43 * ease;
-      this.coolie2.leftArm.rotation.z = 0.08 * (1.0 - ease);
-      this.coolie2.rightArm.rotation.x = -0.52 * (1.0 - ease) - 0.65 * ease;
-      this.coolie2.rightArm.rotation.z = -0.10 * (1.0 - ease);
-
       this.coolie2.crateMesh.position.y = deckCrateY;
     } else if (sCrate < 0.60) {
       // Phase 3: Lifting crate up to waist/chest level with effort arch and tremor
@@ -3225,9 +2410,6 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
       this.coolie2.hips.position.y = 0.43 + 0.22 * ease + exertionTremor;
       this.coolie2.torsoGroup.rotation.x = 0.70 - 0.55 * ease;
 
-      this.coolie2.leftArm.rotation.x = -0.65 + 0.35 * ease;
-      this.coolie2.rightArm.rotation.x = -0.65 + 0.35 * ease;
-
       this.coolie2.crateMesh.position.y = deckCrateY + (liftedCrateY - deckCrateY) * ease + exertionTremor;
     } else if (sCrate < 0.72) {
       // Phase 4: Holding crate and checking cargo mark with slight torso turn
@@ -3237,9 +2419,6 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
       this.coolie2.hips.position.y = 0.65;
       this.coolie2.torsoGroup.rotation.x = 0.15;
       this.coolie2.torsoGroup.rotation.y = turnEase * 0.25;
-
-      this.coolie2.leftArm.rotation.x = -0.30;
-      this.coolie2.rightArm.rotation.x = -0.30;
 
       this.coolie2.crateMesh.position.y = liftedCrateY;
       this.coolie2.crateMesh.rotation.y = turnEase * 0.25;
@@ -3253,9 +2432,6 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
       this.coolie2.torsoGroup.rotation.y = 0.0;
       this.coolie2.crateMesh.rotation.y = 0.0;
 
-      this.coolie2.leftArm.rotation.x = -0.30 - 0.35 * ease;
-      this.coolie2.rightArm.rotation.x = -0.30 - 0.35 * ease;
-
       this.coolie2.crateMesh.position.y = liftedCrateY - (liftedCrateY - deckCrateY) * ease;
     } else {
       // Phase 6: Release handles & straighten back up to rest stance
@@ -3265,13 +2441,33 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
       this.coolie2.hips.position.y = 0.43 + 0.22 * ease;
       this.coolie2.torsoGroup.rotation.x = 0.70 - 0.65 * ease;
 
-      this.coolie2.leftArm.rotation.x = -0.65 + 0.43 * ease;
-      this.coolie2.leftArm.rotation.z = 0.08 * ease;
-      this.coolie2.rightArm.rotation.x = -0.65 * (1.0 - ease) - 0.52 * ease;
-      this.coolie2.rightArm.rotation.z = -0.10 * ease;
-
       this.coolie2.crateMesh.position.y = deckCrateY;
     }
+
+    // Flex at the hip rather than at the middle of the vest. With the ankles
+    // planted, the rolled trouser legs bend with the thighs under the crate.
+    const lifter = this.coolie2;
+    const crouch = THREE.MathUtils.clamp((0.65 - lifter.hips.position.y) / 0.22, 0, 1);
+    lifter.hips.position.z = -0.12 * crouch;
+    const raised = THREE.MathUtils.clamp((lifter.crateMesh.position.y - deckCrateY) / (liftedCrateY - deckCrateY), 0, 1);
+    lifter.torsoGroup.rotation.x += 0.19 * raised;
+    lifter.torsoGroup.position.set(0, 0.40, 0).applyQuaternion(lifter.torsoGroup.quaternion);
+    const drop = lifter.hips.position.y - 0.031;
+    const stride = -lifter.hips.position.z;
+    const length = Math.hypot(drop, stride);
+    const thigh = 0.36, calf = 0.27;
+    const leg = -Math.atan2(stride, drop) - Math.acos(THREE.MathUtils.clamp(
+      (length * length + thigh * thigh - calf * calf) / (2 * length * thigh), -1, 1,
+    ));
+    const knee = Math.acos(THREE.MathUtils.clamp((length * length - thigh * thigh - calf * calf) / (2 * thigh * calf), -1, 1));
+    lifter.leftLeg.rotation.x = lifter.rightLeg.rotation.x = leg;
+    lifter.leftKnee.rotation.x = lifter.rightKnee.rotation.x = knee;
+    lifter.leftFoot.rotation.x = lifter.rightFoot.rotation.x = Math.PI / 2 - leg - knee;
+
+    const grip = THREE.MathUtils.smoothstep(sCrate, 0.28, 0.44) * (1 - THREE.MathUtils.smoothstep(sCrate, 0.88, 1));
+    this.toTorso.copy(lifter.torsoGroup.quaternion).invert();
+    this.poseCrateArm(-1, lifter.leftArm, lifter.leftElbow, lifter.leftHand, grip);
+    this.poseCrateArm(1, lifter.rightArm, lifter.rightElbow, lifter.rightHand, grip);
   }
 
   private updateWildlife(time: number, delta: number): void {
@@ -3318,13 +2514,13 @@ export class World3DLifeScenes implements LifeScenesLifecycle {
       this.wadingEgretNeckPivot.rotation.x = -0.32 + Math.sin(time * 2.0) * 0.04;
       this.wadingEgretHeadPivot.rotation.x = 0.45;
       this.wadingEgretFish.visible = false;
-      this.wadingEgretGroup.position.y = 0.06 + Math.sin(time * 1.4) * 0.006;
+
     } else if (cycle < 3.6) {
       // Phase 2: Strike & dip into water
       this.wadingEgretNeckPivot.rotation.x = 0.78;
       this.wadingEgretHeadPivot.rotation.x = 0.82;
       if (cycle >= 3.55 && !this.wadingEgretFish.visible) {
-        this.emitRipple(this.wadingEgretGroup.position.x, this.wadingEgretGroup.position.z + 0.18, 0.45, 1.0);
+        this.emitRipple(this.wadingEgretGroup.position.x, this.wadingEgretGroup.position.z - 0.18, 0.45, 1.0);
       }
     } else if (cycle < 5.2) {
       // Phase 3: Catch & tip-back with wriggling minnow

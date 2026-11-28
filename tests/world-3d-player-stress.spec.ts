@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { bridge, bridgeDeckHeight, quay, riverCenterZ, stepsWalkEnd, treadHeight, waterSteps, visits, walkLimits } from "../src/game/three/world/riverfrontLayout";
 import * as THREE from "three";
 import { World3DPlayer } from "../src/game/three/world/World3DPlayer";
 
@@ -37,10 +38,10 @@ test.describe("Milestone 2 Empirical Challenger Stress Suite: World3DPlayer", ()
     }
 
     const testDestinations = [
-      new THREE.Vector3(15, 1.0, 10),
+      new THREE.Vector3(15, 1, quay.southWater + 4),
       new THREE.Vector3(-20, 1.0, -15),
-      new THREE.Vector3(2, 0.4, 0), // Water margin / wet area
-      new THREE.Vector3(-10, 1.0, 12),
+      new THREE.Vector3(bridge.x, bridgeDeckHeight(riverCenterZ), riverCenterZ),
+      new THREE.Vector3(-10, 1, quay.southWater + 6),
       new THREE.Vector3(0, 1.0, 0),
     ];
     let destIndex = 0;
@@ -109,7 +110,7 @@ test.describe("Milestone 2 Empirical Challenger Stress Suite: World3DPlayer", ()
         } else {
           input.set(0, 0);
           player.setDestination(
-            new THREE.Vector3(-25 + rand() * 45, 1.0, -20 + rand() * 38)
+            new THREE.Vector3(walkLimits.west + rand() * (walkLimits.east - walkLimits.west), 1, walkLimits.north + rand() * (walkLimits.south - walkLimits.north))
           );
         }
       }
@@ -332,68 +333,94 @@ test.describe("Milestone 2 Empirical Challenger Stress Suite: World3DPlayer", ()
   /* ========================================================================= */
   test("4. Player position stays strictly bounded within diorama perimeter", () => {
     const player = new World3DPlayer();
-    const input = new THREE.Vector2(1.0, 0.0);
-
-    // Attempt to run continuously east far past perimeter (boundary is x = 22)
-    for (let i = 0; i < 2000; i++) {
-      player.update(0.05, input);
+    const input = new THREE.Vector2();
+    function walk(x: number, z: number, frames: number) {
+      input.set(x, z);
+      for (let i = 0; i < frames; i++) player.update(0.05, input);
     }
-    expect(player.position.x).toBeLessThanOrEqual(22.0);
-    expect(player.position.x).toBe(22.0);
+    player.position.set(0, 1, -28);
+    walk(1, 0, 2000);
+    expect(player.position.x).toBe(walkLimits.east);
+    walk(-1, 0, 2000);
+    expect(player.position.x).toBe(walkLimits.west);
+    walk(0, -1, 2000);
+    expect(player.position.z).toBe(walkLimits.north);
+    walk(0, 1, 2000);
+    expect(player.position.z).toBe(walkLimits.northLip);
 
-    // Run west far past perimeter (boundary is x = -26)
-    input.set(-1.0, 0.0);
-    for (let i = 0; i < 2000; i++) {
-      player.update(0.05, input);
-    }
-    expect(player.position.x).toBeGreaterThanOrEqual(-26.0);
-    expect(player.position.x).toBe(-26.0);
+    // Beside the elevated north approach, the stone wing wall stops lateral entry.
+    player.position.set(bridge.x - walkLimits.bridgeHalfWidth - 1.5, 1, walkLimits.northLip - 2);
+    walk(1, 0, 200);
+    expect(player.position.x).toBeLessThan(bridge.x - walkLimits.bridgeHalfWidth);
+    expect(player.position.y).toBe(1);
 
-    // Run north (boundary is z = -22)
-    input.set(0.0, -1.0);
-    for (let i = 0; i < 2000; i++) {
-      player.update(0.05, input);
-    }
-    expect(player.position.z).toBeGreaterThanOrEqual(-22.0);
-    expect(player.position.z).toBe(-22.0);
+    player.position.set(bridge.x, 1, walkLimits.northLip - 2);
+    walk(0, 1, 2500);
+    expect(player.position.z).toBe(walkLimits.south);
 
-    // Run south at x = -26 (blocked by Singapore River North Quay at z = -1.1)
-    input.set(0.0, 1.0);
-    for (let i = 0; i < 2000; i++) {
-      player.update(0.05, input);
-    }
-    expect(player.position.z).toBe(-1.1);
+    player.position.set(bridge.x + bridge.width, 1, quay.southWater + 6);
+    walk(0, -1, 500);
+    expect(player.position.z).toBe(walkLimits.southLip);
 
-    // Move onto Cavenagh Bridge (x = 0) and cross south to South Bank perimeter (z = 20)
-    player.position.set(0.0, 1.0, -2.0);
-    input.set(0.0, 1.0);
-    for (let i = 0; i < 2000; i++) {
-      player.update(0.05, input);
-    }
-    expect(player.position.z).toBeLessThanOrEqual(20.0);
-    expect(player.position.z).toBe(20.0);
+    player.position.set(bridge.x, bridgeDeckHeight(riverCenterZ), riverCenterZ);
+    walk(1, 0, 250);
+    expect(player.position.x).toBe(bridge.x + walkLimits.bridgeHalfWidth);
+    walk(-1, 0, 500);
+    expect(player.position.x).toBe(bridge.x - walkLimits.bridgeHalfWidth);
 
-    // Run north on South Bank at x = 10 (blocked by Singapore River South Quay at z = 6.1)
-    player.position.set(10.0, 1.0, 12.0);
-    input.set(0.0, -1.0);
-    for (let i = 0; i < 500; i++) {
-      player.update(0.05, input);
-    }
-    expect(player.position.z).toBe(6.1);
+    player.dispose();
+  });
 
-    // Attempt to walk sideways off Cavenagh Bridge (clamped to [-3.2, 3.2])
-    player.position.set(0.0, 1.0, 2.5);
-    input.set(1.0, 0.0);
-    for (let i = 0; i < 200; i++) {
-      player.update(0.05, input);
+  test("six north quay treads support keyboard and click navigation to the last tread", () => {
+    const player = new World3DPlayer(), input = new THREE.Vector2(0, 1);
+    player.position.set(waterSteps.x, 1, waterSteps.start - 0.8);
+    const visited = new Set<number>();
+    for (let i = 0; i < 360; i++) {
+      player.update(1 / 120, input);
+      visited.add(Math.round(player.position.y * 100));
     }
-    expect(player.position.x).toBe(3.2);
-    input.set(-1.0, 0.0);
-    for (let i = 0; i < 400; i++) {
-      player.update(0.05, input);
+    expect(player.position.z).toBe(stepsWalkEnd);
+    expect(player.isMoving).toBe(false);
+    for (let i = 0; i < waterSteps.count; i++) expect(visited.has(Math.round(treadHeight(i) * 100))).toBe(true);
+    input.set(1, 0);
+    for (let i = 0; i < 120; i++) player.update(1 / 60, input);
+    expect(player.position.x).toBeCloseTo(waterSteps.x + waterSteps.width / 2 - waterSteps.footMargin);
+    expect(player.position.z).toBe(stepsWalkEnd);
+    input.set(0, 0);
+    for (const target of [new THREE.Vector3(waterSteps.x - 7, 1, waterSteps.start - 4),
+      new THREE.Vector3(waterSteps.x, 0, stepsWalkEnd), new THREE.Vector3(visits["spirit-chime"].x, 1, visits["spirit-chime"].z)]) {
+      player.setDestination(target);
+      for (let i = 0; i < 4000 && player.targetPosition; i++) player.update(1 / 60, input);
+      expect(player.targetPosition).toBeNull();
+      expect(player.position.distanceTo(target)).toBeLessThan(0.26);
     }
-    expect(player.position.x).toBe(-3.2);
+    player.dispose();
+  });
 
+  test("click navigation reaches both banks via the bridge after the quay expansion", () => {
+    const player = new World3DPlayer();
+    const idle = new THREE.Vector2();
+    player.position.set(-22, 1, -8);
+    for (const visit of [visits["spirit-chime"], visits["harbor-seal"]]) {
+      const target = new THREE.Vector3(visit.x, visit.y, visit.z);
+      player.setDestination(target);
+      let crossed = false;
+      let maxHeightError = 0;
+      let maxSideOffset = 0;
+      for (let frame = 0; frame < 8000 && player.targetPosition; frame++) {
+        player.update(1 / 60, idle);
+        if (player.position.z > walkLimits.northLip && player.position.z < walkLimits.southLip) {
+          crossed = true;
+          maxSideOffset = Math.max(maxSideOffset, Math.abs(player.position.x - bridge.x));
+          maxHeightError = Math.max(maxHeightError, Math.abs(player.position.y - bridgeDeckHeight(player.position.z)));
+        }
+      }
+      expect(crossed).toBe(true);
+      expect(maxSideOffset).toBeLessThanOrEqual(walkLimits.bridgeHalfWidth + 1e-8);
+      expect(maxHeightError).toBeLessThan(0.035);
+      expect(player.position.distanceTo(target)).toBeLessThan(0.25);
+      expect(player.targetPosition).toBeNull();
+    }
     player.dispose();
   });
 });

@@ -1,3 +1,7 @@
+import { lighterBerths } from "../src/game/three/world/lighterBerths";
+import { floatLighter } from "../src/game/three/world/lighterBuoyancy";
+import { HydrodynamicRiverSystem } from "../src/game/three/world/World3DHydrodynamics";
+import { quay, riverCenterZ } from "../src/game/three/world/riverfrontLayout";
 import { expect, test } from "@playwright/test";
 import * as THREE from "three";
 import { getRiverWaveElevation } from "../src/game/three/world/World3DEnvironment";
@@ -66,7 +70,7 @@ test.describe("Empirical Wave Dynamics & Buoyancy Stress Test", () => {
 
     // C. Derivative Smoothness & Continuity Verification:
     // Compare finite differences with analytical partial derivatives
-    // u = x + 4.0, v = 2.5 - z
+    // u = x + 4.0, v = riverCenterZ - z
     // dy/dx = 0.08 * 0.35 * cos(0.35u + 2.2t) + 0.04 * 0.25 * cos(0.25(u+v) + 1.4t)
     // dy/dz = 0.06 * 0.5 * sin(0.5v + 1.8t) - 0.04 * 0.25 * cos(0.25(u+v) + 1.4t)
     // dy/dt = 0.08 * 2.2 * cos(...) - 0.06 * 1.8 * sin(...) + 0.04 * 1.4 * cos(...)
@@ -77,7 +81,7 @@ test.describe("Empirical Wave Dynamics & Buoyancy Stress Test", () => {
       const t = nextRand() * 1000;
 
       const u = x + 4.0;
-      const v = 2.5 - z;
+      const v = riverCenterZ - z;
 
       // Analytical derivatives
       const expectedDx =
@@ -109,210 +113,45 @@ test.describe("Empirical Wave Dynamics & Buoyancy Stress Test", () => {
     }
   });
 
-  test("2. Bumboat Pitch, Roll, and Elevation Stability under variable delta intervals", () => {
-    // Model configuration matching World3DEnvironment.ts lines 1900-1952
-    const hullLength = 4.8;
-    const hullWidth = 1.6;
-    const draftOffset = 0.15;
-    const halfL = 0.4 * hullLength;
-    const halfW = 0.4 * hullWidth;
-
-    interface BoatState {
-      x: number;
-      z: number;
-      yaw: number;
-      y: number;
-      pitch: number;
-      roll: number;
-    }
-
-    const stepBoat = (boat: BoatState, time: number, delta: number) => {
-      const dampFactor = Math.min(1.0, delta * 4.0);
-      const bx = boat.x;
-      const bz = boat.z;
-      const yaw = boat.yaw;
-
-      const sinYaw = Math.sin(yaw);
-      const cosYaw = Math.cos(yaw);
-
-      const xBow = bx + halfL * sinYaw;
-      const zBow = bz + halfL * cosYaw;
-      const xStern = bx - halfL * sinYaw;
-      const zStern = bz - halfL * cosYaw;
-      const xStbd = bx + halfW * cosYaw;
-      const zStbd = bz - halfW * sinYaw;
-      const xPort = bx - halfW * cosYaw;
-      const zPort = bz + halfW * sinYaw;
-
-      const hBow = getRiverWaveElevation(xBow, zBow, time);
-      const hStern = getRiverWaveElevation(xStern, zStern, time);
-      const hPort = getRiverWaveElevation(xPort, zPort, time);
-      const hStbd = getRiverWaveElevation(xStbd, zStbd, time);
-
-      const targetPitch = -Math.atan((hBow - hStern) / (0.8 * hullLength));
-      const targetRoll = Math.atan((hStbd - hPort) / (0.8 * hullWidth));
-      const hCenter = (hBow + hStern + hPort + hStbd) / 4.0;
-      const targetY = hCenter + draftOffset;
-
-      boat.y = THREE.MathUtils.lerp(boat.y, targetY, dampFactor);
-      boat.pitch = THREE.MathUtils.lerp(boat.pitch, targetPitch, dampFactor);
-      boat.roll = THREE.MathUtils.lerp(boat.roll, targetRoll, dampFactor);
-    };
-
-    // Boats in World3DEnvironment.ts
-    const testVessels = [
-      { name: "Boat 1", x: -14, z: 2.2, yaw: 0.2 },
-      { name: "Boat 2", x: -6, z: 3.5, yaw: -0.15 },
-      { name: "Boat 3", x: 12, z: 2.4, yaw: 0.1 },
-      // Boundary/adversarial vessels
-      { name: "Adversarial Edge Left", x: -30, z: -2, yaw: 0 },
-      { name: "Adversarial Edge Right", x: 30, z: 8, yaw: Math.PI / 3 },
-      { name: "Adversarial Diagonal", x: 0, z: 2.5, yaw: Math.PI / 4 }
-    ];
-
-    // Delta integration regimes:
-    // Regime A: Tiny delta (0.001 - 1000 FPS)
-    // Regime B: Standard delta (0.0166 - 60 FPS)
-    // Regime C: Laggy delta (0.05 - 20 FPS)
-    // Regime D: Maximum specified delta (0.2 - 5 FPS)
-    // Regime E: Extreme variable delta (pseudo-random between 0.001 and 0.2)
-    // Regime F: Pathological alternating delta [0.001, 0.2, 0.001, 0.2]
-    // Regime G: Spike overload delta (0.5, 1.0, 5.0) to assert damping clamp behavior
-
+  test("2. Moored hulls remain immersed and stable across variable frame intervals", () => {
+    const water = new HydrodynamicRiverSystem(), scratch = new THREE.Vector3();
+    const vessels = [...lighterBerths,
+      { ...lighterBerths[0], x: 0, z: riverCenterZ, yaw: Math.PI / 4 },
+      { ...lighterBerths[1], x: quay.centerX - quay.width / 2, z: quay.northWater }];
     const regimes = [
-      { name: "Tiny Delta (0.001s)", getDelta: () => 0.001, steps: 5000 },
-      { name: "Standard 60FPS (0.0167s)", getDelta: () => 0.01667, steps: 3000 },
-      { name: "Slow 20FPS (0.05s)", getDelta: () => 0.05, steps: 2000 },
-      { name: "Lag Spike 5FPS (0.2s)", getDelta: () => 0.2, steps: 1500 },
-      {
-        name: "Variable Jitter Delta [0.001s, 0.2s]",
-        getDelta: (step: number) => 0.001 + ((step * 9301 + 49297) % 233280) / 233280 * 0.199,
-        steps: 3000
-      },
-      {
-        name: "Square Alternating [0.001s, 0.2s]",
-        getDelta: (step: number) => (step % 2 === 0 ? 0.001 : 0.2),
-        steps: 3000
-      },
-      {
-        name: "Overload Clamp Spikes [0.5s, 1.5s]",
-        getDelta: (step: number) => (step % 10 === 0 ? 1.5 : 0.016),
-        steps: 1000
-      }
+      [0.001], [1 / 60], [0.05], [0.2], [0.001, 0.2], [0.016, 1.5],
+      Array.from({ length: 47 }, (_, i) => 0.001 + ((i * 9301 + 49297) % 233280) / 233280 * 0.199)
     ];
-
-    for (const vessel of testVessels) {
-      for (const regime of regimes) {
-        const boat: BoatState = {
-          x: vessel.x,
-          z: vessel.z,
-          yaw: vessel.yaw,
-          y: 0.35, // Initial position in World3DEnvironment
-          pitch: 0,
-          roll: 0
-        };
-
-        let simTime = 0;
-        let minY = Infinity;
-        let maxY = -Infinity;
-        let maxAbsPitch = 0;
-        let maxAbsRoll = 0;
-
-        for (let step = 0; step < regime.steps; step++) {
-          const delta = regime.getDelta(step);
-          simTime += delta;
-          stepBoat(boat, simTime, delta);
-
-          // Invariant 1: No NaN or Infinity
-          if (!Number.isFinite(boat.y) || !Number.isFinite(boat.pitch) || !Number.isFinite(boat.roll)) {
-            throw new Error(`Boat simulation diverged at step ${step}: y=${boat.y}, pitch=${boat.pitch}, roll=${boat.roll}`);
-          }
-
-          minY = Math.min(minY, boat.y);
-          maxY = Math.max(maxY, boat.y);
-          maxAbsPitch = Math.max(maxAbsPitch, Math.abs(boat.pitch));
-          maxAbsRoll = Math.max(maxAbsRoll, Math.abs(boat.roll));
-        }
-
-        // Invariant 2: Water bounds stability
-        // Wave min = 0.02, max = 0.38. draftOffset = 0.15.
-        // Therefore, targetY in [0.17, 0.53]. With damping margin: [0.15, 0.55].
-        expect(minY).toBeGreaterThanOrEqual(0.15);
-        expect(maxY).toBeLessThanOrEqual(0.55);
-
-        // Invariant 3: Angular stability (no flip, no runaway oscillation)
-        // Max pitch target is ~atan(0.36 / 3.84) = 0.094 rad.
-        expect(maxAbsPitch).toBeLessThanOrEqual(0.15); // <= 8.6 degrees
-
-        // Max roll target is ~atan(0.36 / 1.28) = 0.275 rad.
-        expect(maxAbsRoll).toBeLessThanOrEqual(0.35); // <= 20 degrees
+    for (const vessel of vessels) for (const intervals of regimes) {
+      const hull = new THREE.Group();
+      hull.position.y = water.baseElevation;
+      let t = 0, maxHeave = 0, maxPitch = 0, maxRoll = 0;
+      for (let step = 0; step < 3000; step++) {
+        const dt = intervals[step % intervals.length];
+        t += dt;
+        floatLighter(hull, vessel, water, t, dt, scratch);
+        maxHeave = Math.max(maxHeave, Math.abs(hull.position.y - water.baseElevation));
+        maxPitch = Math.max(maxPitch, Math.abs(hull.rotation.x));
+        maxRoll = Math.max(maxRoll, Math.abs(hull.rotation.z));
       }
+      expect(maxHeave).toBeLessThan(0.15);
+      expect(maxPitch).toBeLessThan(Math.atan2(0.30, 0.78 * vessel.length));
+      expect(maxRoll).toBeLessThan(Math.atan2(0.30, 0.78 * vessel.beam));
+      expect(hull.position.y - vessel.draft).toBeGreaterThan(quay.bedY);
+      expect(hull.position.y - vessel.draft).toBeLessThan(water.baseElevation);
     }
   });
 
-  test("3. Damping Transient & Perturbation Recovery (absence of resonance blowup)", () => {
-    // Assert that if a vessel is placed in a severely perturbed state,
-    // exponential damping monotonically contracts distance to equilibrium manifold without diverging.
-    const hullLength = 4.8;
-    const hullWidth = 1.6;
-    const draftOffset = 0.15;
-    const halfL = 0.4 * hullLength;
-    const halfW = 0.4 * hullWidth;
-
-    const vessel = { x: -6, z: 3.5, yaw: -0.15 };
-
-    // Severely perturbed state
-    const boat = {
-      x: vessel.x,
-      z: vessel.z,
-      yaw: vessel.yaw,
-      y: 5.0,        // 5 meters in the air
-      pitch: 1.5,    // near vertical tilt
-      roll: 1.5
-    };
-
-    let simTime = 0;
-    const dt = 0.016; // 60 FPS
-    const dampFactor = Math.min(1.0, dt * 4.0); // = 0.064
-
-    let prevDistance = Math.abs(boat.y - 0.35);
-
-    // After 100 steps (~1.6 seconds), the error should contract by at least (1 - 0.064)^100 ≈ 0.0013
-    for (let step = 0; step < 120; step++) {
-      simTime += dt;
-      const bx = boat.x;
-      const bz = boat.z;
-      const yaw = boat.yaw;
-      const sinYaw = Math.sin(yaw);
-      const cosYaw = Math.cos(yaw);
-
-      const xBow = bx + halfL * sinYaw;
-      const zBow = bz + halfL * cosYaw;
-      const xStern = bx - halfL * sinYaw;
-      const zStern = bz - halfL * cosYaw;
-      const xStbd = bx + halfW * cosYaw;
-      const zStbd = bz - halfW * sinYaw;
-      const xPort = bx - halfW * cosYaw;
-      const zPort = bz + halfW * sinYaw;
-
-      const hBow = getRiverWaveElevation(xBow, zBow, simTime);
-      const hStern = getRiverWaveElevation(xStern, zStern, simTime);
-      const hPort = getRiverWaveElevation(xPort, zPort, simTime);
-      const hStbd = getRiverWaveElevation(xStbd, zStbd, simTime);
-
-      const targetPitch = -Math.atan((hBow - hStern) / (0.8 * hullLength));
-      const targetRoll = Math.atan((hStbd - hPort) / (0.8 * hullWidth));
-      const targetY = (hBow + hStern + hPort + hStbd) / 4.0 + draftOffset;
-
-      boat.y = THREE.MathUtils.lerp(boat.y, targetY, dampFactor);
-      boat.pitch = THREE.MathUtils.lerp(boat.pitch, targetPitch, dampFactor);
-      boat.roll = THREE.MathUtils.lerp(boat.roll, targetRoll, dampFactor);
+  test("3. A displaced hull recovers its load waterline and upright attitude", () => {
+    const water = new HydrodynamicRiverSystem(), scratch = new THREE.Vector3();
+    for (const vessel of lighterBerths) {
+      const hull = new THREE.Group();
+      hull.position.y = 5;
+      hull.rotation.set(1.5, vessel.yaw, 1.5, "YXZ");
+      for (let i = 1; i <= 180; i++) floatLighter(hull, vessel, water, i / 60, 1 / 60, scratch);
+      expect(Math.abs(hull.position.y - water.baseElevation)).toBeLessThan(0.10);
+      expect(Math.abs(hull.rotation.x)).toBeLessThan(0.03);
+      expect(Math.abs(hull.rotation.z)).toBeLessThan(0.09);
     }
-
-    // Must have decayed back into stable water boundary
-    expect(boat.y).toBeGreaterThanOrEqual(0.15);
-    expect(boat.y).toBeLessThanOrEqual(0.55);
-    expect(Math.abs(boat.pitch)).toBeLessThanOrEqual(0.15);
-    expect(Math.abs(boat.roll)).toBeLessThanOrEqual(0.35);
   });
 });

@@ -135,6 +135,8 @@ export const ArtifactViewer: React.FC<ArtifactViewerProps> = ({
     scene.background = getMuseumBackdropTexture(uvMode);
 
     const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 100);
+    camera.zoom = Math.min(1, camera.aspect / 1.15);
+    camera.updateProjectionMatrix();
     camera.position.set(0, 0.25, 6.2);
     camera.lookAt(0, -0.1, 0);
 
@@ -150,7 +152,7 @@ export const ArtifactViewer: React.FC<ArtifactViewerProps> = ({
     renderer.shadowMap.enabled = !isSoftwareWebGL;
     renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.18;
+    renderer.toneMappingExposure = 1.01;
     container.appendChild(renderer.domElement);
 
     let studioEnvRT: THREE.WebGLRenderTarget | null = null;
@@ -163,10 +165,10 @@ export const ArtifactViewer: React.FC<ArtifactViewerProps> = ({
     }
 
     // Studio Museum Gallery 4-Point + Hemisphere Lighting
-    const ambientLight = new THREE.AmbientLight(0xe4efe9, 0.72);
+    const ambientLight = new THREE.AmbientLight(0xe4efe9, 0.32);
     scene.add(ambientLight);
 
-    const hemiLight = new THREE.HemisphereLight(0xfff6e5, 0x162927, 0.88);
+    const hemiLight = new THREE.HemisphereLight(0xfff6e5, 0x162927, 0.52);
     scene.add(hemiLight);
 
     const keySpot = new THREE.SpotLight(0xfff1cf, 3.6);
@@ -176,11 +178,11 @@ export const ArtifactViewer: React.FC<ArtifactViewerProps> = ({
     keySpot.castShadow = !isSoftwareWebGL;
     scene.add(keySpot);
 
-    const frontLight = new THREE.DirectionalLight(0xfff4df, 1.95);
-    frontLight.position.set(-2.4, 1.8, 5.8);
+    const frontLight = new THREE.DirectionalLight(0xfff4df, 1.65);
+    frontLight.position.set(-4.2, 3.8, 3.1);
     scene.add(frontLight);
 
-    const fillSpot = new THREE.DirectionalLight(0x2bc7ab, 1.25);
+    const fillSpot = new THREE.DirectionalLight(0x9cbfc1, 0.86);
     fillSpot.position.set(-5, -1.5, -3);
     scene.add(fillSpot);
 
@@ -272,8 +274,8 @@ export const ArtifactViewer: React.FC<ArtifactViewerProps> = ({
 
     let animationFrameId: number;
     let lastTime = performance.now();
-    let rotY = 0;
-    let rotX = 0;
+    let rotY = activeId === "spirit-chime" ? 0.42 : -0.21;
+    let rotX = 0.07;
 
     let pointerDown = false;
     let prevX = 0;
@@ -329,7 +331,7 @@ export const ArtifactViewer: React.FC<ArtifactViewerProps> = ({
       lastTime = now;
 
       if (autoRotateRef.current && !pointerDown) {
-        rotY += 0.006;
+        rotY += Math.min(delta, 50) * 0.00028;
       }
 
       artifactHandle.root.rotation.y = rotY;
@@ -344,15 +346,18 @@ export const ArtifactViewer: React.FC<ArtifactViewerProps> = ({
       if (!container) return;
       const w = container.clientWidth;
       const h = container.clientHeight;
+      if (!w || !h) return;
       camera.aspect = w / h;
+      camera.zoom = Math.min(1, camera.aspect / 1.15);
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
     };
-    window.addEventListener("resize", handleResize);
+    const resizeObserver = new ResizeObserver(handleResize);
+    resizeObserver.observe(container);
 
     return () => {
       cancelAnimationFrame(animationFrameId);
-      window.removeEventListener("resize", handleResize);
+      resizeObserver.disconnect();
       domElement.removeEventListener("mousedown", onPointerDown);
       window.removeEventListener("mousemove", onPointerMove);
       window.removeEventListener("mouseup", onPointerUp);
@@ -382,7 +387,7 @@ export const ArtifactViewer: React.FC<ArtifactViewerProps> = ({
       scene.background = getMuseumBackdropTexture(uvMode);
       keySpot.color.setHex(uvMode ? 0x7c4dff : 0xfff1cf);
       frontLight.color.setHex(uvMode ? 0x8e6bff : 0xfff4df);
-      fillSpot.color.setHex(uvMode ? 0x00f2fe : 0x2bc7ab);
+      fillSpot.color.setHex(uvMode ? 0x00f2fe : 0x9cbfc1);
       rimLight.color.setHex(uvMode ? 0x3de0c8 : 0xd1a95d);
     }
   }, [uvMode]);

@@ -71,10 +71,10 @@ test.describe("M1-Polish Behavioral Verification", () => {
     const movedDist = Math.hypot(posAfterNewKey.x - posBeforeOldKey.x, posAfterNewKey.z - posBeforeOldKey.z);
     expect(movedDist).toBeGreaterThan(0.2);
 
-    // Move near Badang Megalith (-6, 1.0, -8) and verify KeyF triggers workshop while Space does not
+    // Move near Badang Megalith and verify KeyF triggers workshop while Space does not
     await page.evaluate(() => {
       const lcw = (window as any).__lcwWorld3D;
-      lcw.player.position.set(-6.0, 1.0, -7.5);
+      lcw.player.position.copy(lcw.env.landmarks.find((site: { id: string }) => site.id === "badang-stone").position);
       lcw.player.clearDestination();
     });
     const worldContainer = page.locator(".world-3d-fullscreen");
@@ -136,10 +136,10 @@ test.describe("M1-Polish Behavioral Verification", () => {
       });
     }
 
-    // Touch action button triggers NPC dialogue when near Curator Lin (-16, 1.0, -7)
+    // Touch action button triggers NPC dialogue when near Curator Lin
     await page.evaluate(() => {
       const lcw = (window as any).__lcwWorld3D;
-      lcw.player.position.set(-15.5, 1.0, -7.0);
+      lcw.player.position.copy(lcw.env.landmarks.find((site: { id: string }) => site.id === "curator").position);
       lcw.player.clearDestination();
     });
     await expect(worldContainer.locator(".world-3d-interact-badge")).toBeVisible();
@@ -151,14 +151,11 @@ test.describe("M1-Polish Behavioral Verification", () => {
     await page.evaluate(() => {
       const canvas = document.querySelector("canvas.world-3d-canvas");
       if (!canvas) return;
-      // Exercise the canvas handlers with the same single-finger coordinates
-      // on engines that expose different Touch constructors.
-      for (const [type, clientX] of [["touchstart", 200], ["touchmove", 280], ["touchend", 280]] as const) {
-        const touch = { identifier: 1, target: canvas, clientX, clientY: 250 };
-        const touches = type === "touchend" ? [] : [touch];
-        const event = new Event(type, { bubbles: true, cancelable: true });
-        Object.assign(event, { touches, targetTouches: touches, changedTouches: [touch] });
-        canvas.dispatchEvent(event);
+      for (const [type, clientX] of [["pointerdown", 200], ["pointermove", 280], ["pointerup", 280]] as const) {
+        canvas.dispatchEvent(new PointerEvent(type, {
+          bubbles: true, pointerType: "touch", pointerId: 2, isPrimary: true,
+          button: 0, buttons: type === "pointerup" ? 0 : 1, clientX, clientY: 250
+        }));
       }
     });
     const azimuthAfter = await page.evaluate(() => (window as any).__lcwWorld3D.camState.azimuth);
@@ -172,10 +169,10 @@ test.describe("M1-Polish Behavioral Verification", () => {
     const worldContainer = page.locator(".world-3d-fullscreen");
     await page.waitForFunction(() => Boolean((window as any).__lcwWorld3D?.player));
 
-    // Approach Curator Lin (-16, 1.0, -7), radius 3.2 -> dismiss threshold 4.7
+    // Approach the curator at the current dialogue point.
     await page.evaluate(() => {
       const lcw = (window as any).__lcwWorld3D;
-      lcw.player.position.set(-15.5, 1.0, -7.0);
+      lcw.player.position.copy(lcw.env.landmarks.find((site: { id: string }) => site.id === "curator").position);
       lcw.player.clearDestination();
     });
     await expect(worldContainer.locator(".world-3d-interact-badge")).toBeVisible();
@@ -187,14 +184,20 @@ test.describe("M1-Polish Behavioral Verification", () => {
 
     // Move slightly within radius + 1.5m (dist = 3.5m <= 4.7m) -> remains visible
     await page.evaluate(() => {
-      (window as any).__lcwWorld3D.player.position.set(-12.5, 1.0, -7.0);
+      const { player, env } = (window as any).__lcwWorld3D;
+      const npc = env.landmarks.find((site: { id: string }) => site.id === "curator");
+      player.position.copy(npc.position);
+      player.position.x += npc.radius + 0.5;
     });
     await page.waitForTimeout(120);
     await expect(dialogueCard).toBeVisible();
 
     // Walk further than radius + 1.5m (dist = 5.5m > 4.7m) -> auto-dismisses
     await page.evaluate(() => {
-      (window as any).__lcwWorld3D.player.position.set(-10.5, 1.0, -7.0);
+      const { player, env } = (window as any).__lcwWorld3D;
+      const npc = env.landmarks.find((site: { id: string }) => site.id === "curator");
+      player.position.copy(npc.position);
+      player.position.x += npc.radius + 2.5;
     });
     await expect(dialogueCard).not.toBeVisible();
   });

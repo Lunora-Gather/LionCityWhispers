@@ -61,6 +61,43 @@ test("loads directly into 3D Miniature Realm when mode=3d", async ({ page }) => 
   await expect(worldContainer.locator("canvas.world-3d-canvas")).toBeVisible();
   await expect(worldContainer.getByText("狮城微缩探索世界")).toBeVisible();
 
+  // On approach the automatic camera should include the crown and the terrace.
+  await page.waitForFunction(() => Boolean((window as any).__lcwWorld3D?.player));
+  const dimensions = await page.evaluate(() => {
+    const { player, env } = (window as any).__lcwWorld3D;
+    const sculpture = env.root.getObjectByName("merlionSculpture");
+    const point = player.position.clone();
+    let base = Infinity, crown = -Infinity;
+    sculpture.updateWorldMatrix(true, true);
+    sculpture.traverse((node: any) => {
+      const positions = node.geometry?.attributes.position;
+      if (!positions) return;
+      for (let i = 0; i < positions.count; i++) {
+        point.fromBufferAttribute(positions, i).applyMatrix4(node.matrixWorld);
+        base = Math.min(base, point.y);
+        crown = Math.max(crown, point.y);
+      }
+    });
+    const trigger = env.landmarks.find((item: any) => item.id === "merlion").position;
+    player.position.copy(trigger);
+    player.position.z += 2.65;
+    player.clearDestination();
+    return { x: trigger.x, z: trigger.z, base, crown };
+  });
+  expect(dimensions.crown - dimensions.base).toBeCloseTo(8.6, 2);
+  await page.waitForFunction(({ x, z, base, crown }) => {
+    const { player, camera, camState } = (window as any).__lcwWorld3D;
+    if (!camState.isCloseUp) return false;
+    const projected = (y: number) => player.position.clone().set(x, y, z).project(camera);
+    const top = projected(crown), bottom = projected(base);
+    const canvas = document.querySelector(".world-3d-canvas")!.getBoundingClientRect();
+    const objective = document.querySelector(".world-3d-objective-bar")!.getBoundingClientRect();
+    const crownPixelY = canvas.top + (1 - top.y) * canvas.height / 2;
+    return crownPixelY > objective.bottom + 3
+      && [top, bottom].every(p => Math.abs(p.x) < .96 && Math.abs(p.y) < .96 && Math.abs(p.z) < 1)
+      && top.y - bottom.y > .9;
+  }, dimensions);
+
   // Switch to 2D view using the header button
   const closeBtn = worldContainer.getByRole("button", { name: "退出 3D 世界" });
   await closeBtn.click();
@@ -79,7 +116,7 @@ test("interacts with NPC in 3D world and steps through dialogue", async ({ page 
   await page.evaluate(() => {
     const lcw = (window as any).__lcwWorld3D;
     if (lcw?.player) {
-      lcw.player.position.set(-15.5, 1.0, -7.0);
+      lcw.player.position.copy(lcw.env.landmarks.find((item: any) => item.id === "curator").position);
       lcw.player.clearDestination();
     }
   });
@@ -124,7 +161,7 @@ test("triggers 3D puzzle workshop from in-world landmark", async ({ page }) => {
   await page.evaluate(() => {
     const lcw = (window as any).__lcwWorld3D;
     if (lcw?.player) {
-      lcw.player.position.set(-6, 1.0, -7.5);
+      lcw.player.position.copy(lcw.env.landmarks.find((item: any) => item.id === "badang-stone").position);
       lcw.player.clearDestination();
     }
   });
@@ -146,4 +183,91 @@ test("triggers 3D puzzle workshop from in-world landmark", async ({ page }) => {
   await closeWorkshop.click();
   await expect(workshop).not.toBeVisible();
   await expect(worldContainer).toBeVisible();
+});
+
+test("releasing an orbit over the quay keeps the camera angle and does not send the player walking", async ({ page }) => {
+  await page.goto("/?mode=3d");
+  await page.waitForFunction(() => Boolean((window as any).__lcwWorld3D?.player));
+  const origin = await page.evaluate(() => {
+    const world = (window as any).__lcwWorld3D;
+    world.camState.azimuth = 0.62;
+    return world.player.position.toArray();
+  });
+  const canvas = page.locator(".world-3d-canvas");
+  const box = (await canvas.boundingBox())!;
+  const x = box.x + box.width * 0.54;
+  const y = box.y + box.height * 0.63;
+  for (const overview of [false, true]) {
+    if (overview) {
+      await page.getByTitle("切换俯瞰全景视角").click();
+      await page.waitForFunction(() => (window as any).__lcwWorld3D.camState.currentDistance > 105);
+    }
+    await page.mouse.move(x - 54, y - 32);
+    await page.mouse.down();
+    await page.mouse.move(x, y, { steps: 8 });
+    await page.waitForTimeout(150); // Rest the pointer before release so no fling is expected.
+    const angle = await page.evaluate(() => {
+      const { azimuth, currentPolar } = (window as any).__lcwWorld3D.camState;
+      return [azimuth, currentPolar];
+    });
+    await page.mouse.up();
+    await page.waitForTimeout(700);
+    const state = await page.evaluate(() => {
+      const { camState, player } = (window as any).__lcwWorld3D;
+      return { position: player.position.toArray(), navigating: !!player.targetPosition, azimuth: camState.azimuth, pitch: camState.currentPolar };
+    });
+    expect(state.position).toEqual(origin);
+    expect(state.navigating).toBe(false);
+    expect(state.azimuth).toBeCloseTo(angle[0], 5);
+    expect(state.pitch).toBeCloseTo(angle[1], 5);
+  }
+  // A new tap after the consumed drag must still reach the ordinary ground picker.
+  await page.getByTitle("切换俯瞰全景视角").click();
+  await page.waitForFunction(() => {
+    const { camState, player } = (window as any).__lcwWorld3D;
+    return Math.abs(camState.currentDistance - camState.targetDistance) < .02
+      && Math.abs(camState.target.z - player.position.z) < .035;
+  });
+  const ground = await page.evaluate(() => {
+    const { camera, player } = (window as any).__lcwWorld3D;
+    const r = document.querySelector(".world-3d-canvas")!.getBoundingClientRect();
+    const target = player.position.clone();
+    target.z -= 2.4;
+    const projected = target.clone().project(camera);
+    return { x: r.left + (1 + projected.x) * r.width / 2, y: r.top + (1 - projected.y) * r.height / 2, targetZ: target.z };
+  });
+  await page.mouse.click(ground.x, ground.y);
+  await page.waitForFunction((z) => (window as any).__lcwWorld3D.player.position.z < z + .35, ground.targetZ);
+});
+
+test("zooms to the coat under the cursor and releases it when the player starts walking", async ({ page }) => {
+  await page.goto("/?mode=3d");
+  await page.waitForFunction(() => {
+    const world = (window as any).__lcwWorld3D;
+    return world?.camState.lookAtYOffset > 1 && world?.camera.position.lengthSq() > 1;
+  });
+  await page.evaluate(() => {
+    const { player, camera } = (window as any).__lcwWorld3D;
+    const chest = player.position.clone();
+    chest.y += 1.31;
+    chest.project(camera);
+    const canvas = document.querySelector<HTMLCanvasElement>(".world-3d-canvas")!;
+    const r = canvas.getBoundingClientRect();
+    const x = r.left + (chest.x + 1) * 0.5 * r.width;
+    const y = r.top + (1 - chest.y) * 0.5 * r.height;
+    document.elementFromPoint(x, y)?.dispatchEvent(new WheelEvent("wheel", {
+      clientX: x, clientY: y, deltaY: -960, bubbles: true, cancelable: true
+    }));
+  });
+  await page.waitForFunction(() => {
+    const w = (window as any).__lcwWorld3D;
+    return w.camController.inspectingDetail && w.camState.currentDistance < 1.8 &&
+      Math.abs(w.camState.target.y - (w.player.position.y + 1.31)) < 0.16;
+  });
+  await page.keyboard.down("w");
+  try {
+    await page.waitForFunction(() => !(window as any).__lcwWorld3D.camController.inspectingDetail);
+  } finally {
+    await page.keyboard.up("w");
+  }
 });
