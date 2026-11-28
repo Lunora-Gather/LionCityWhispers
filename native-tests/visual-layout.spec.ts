@@ -12,9 +12,28 @@ type Rect = {
 };
 
 async function screenshotVisualStats(page: Page) {
-  const canvas = page.locator(".game-host canvas");
-  const image = await canvas.screenshot();
-  const { data, info } = await sharp(image).toColourspace("srgb").ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const bounds = await page.evaluate(() => {
+    const rect = document.querySelector(".game-host canvas")!.getBoundingClientRect();
+    return {
+      left: Math.max(0, rect.left) / innerWidth,
+      top: Math.max(0, rect.top) / innerHeight,
+      right: Math.min(innerWidth, rect.right) / innerWidth,
+      bottom: Math.min(innerHeight, rect.bottom) / innerHeight
+    };
+  });
+  // A WebDriver element snapshot can repaint the element without its GPU
+  // surface. Crop the displayed viewport, accounting for Retina pixel density.
+  const frame = sharp(await page.screenshot());
+  const { width, height } = await frame.metadata();
+  if (!width || !height) throw new Error("Safari returned an empty viewport");
+  const left = Math.ceil(bounds.left * width);
+  const top = Math.ceil(bounds.top * height);
+  const crop = {
+    left, top,
+    width: Math.floor(bounds.right * width) - left,
+    height: Math.floor(bounds.bottom * height) - top
+  };
+  const { data, info } = await frame.extract(crop).toColourspace("srgb").ensureAlpha().raw().toBuffer({ resolveWithObject: true });
   const pixels = { data, width: info.width, height: info.height };
   const colors = new Set<string>();
   let nonTransparent = 0;
@@ -155,7 +174,7 @@ test("keeps key canvas scenes visually nonblank", async ({ page }) => {
   test.setTimeout(90000);
   await seedCompletedSave(page);
 
-  await page.goto("/");
+  await page.goto("/?mode=2d");
   await expect(page.locator("canvas")).toBeVisible();
   await expect(page.getByLabel("进度").getByText("河岸")).toBeVisible({ timeout: 15000 });
   await page.waitForTimeout(800);
@@ -176,7 +195,7 @@ test("keeps key canvas scenes visually nonblank", async ({ page }) => {
     await page.evaluate(() => {
       const style = document.createElement("style");
       style.id = "capture-game-canvas";
-      style.textContent = "body * {visibility:hidden !important} .game-host canvas {visibility:visible !important}";
+      style.textContent = ".stage > :not(.game-host), .stage::before, .stage::after {visibility:hidden !important}";
       document.head.append(style);
     });
     try {
