@@ -1,4 +1,3 @@
-import sharp from "sharp";
 import { expect, type Page, test } from "./safari";
 import { openScene, seedCompletedSave } from "./helpers";
 
@@ -11,64 +10,61 @@ type Rect = {
   height: number;
 };
 
-async function screenshotVisualStats(page: Page) {
-  const bounds = await page.evaluate(() => {
-    const rect = document.querySelector(".game-host canvas")!.getBoundingClientRect();
+async function canvasVisualStats(page: Page) {
+  // SafariDriver can return the window background for an entire composited
+  // screenshot. Read the presented game buffer so the HUD cannot mask a blank scene.
+  return page.evaluate(() => {
+    const canvas = document.querySelector<HTMLCanvasElement>(".game-host canvas")!;
+    const gl = canvas.getContext("webgl") ?? canvas.getContext("webgl2");
+    let width = canvas.width;
+    let height = canvas.height;
+    let pixels: Uint8Array | Uint8ClampedArray;
+    if (gl) {
+      if (gl.isContextLost() || gl.getParameter(gl.FRAMEBUFFER_BINDING) !== null) return null;
+      width = gl.drawingBufferWidth;
+      height = gl.drawingBufferHeight;
+      pixels = new Uint8Array(width * height * 4);
+      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    } else {
+      const context = canvas.getContext("2d");
+      if (!context) return null;
+      pixels = context.getImageData(0, 0, width, height).data;
+    }
+    const colors = new Set<string>();
+    let nonTransparent = 0;
+    let colorful = 0;
+    let minLuminance = 255;
+    let maxLuminance = 0;
+    const step = Math.max(1, Math.floor(width / 160));
+
+    for (let y = 0; y < height; y += step) {
+      for (let x = 0; x < width; x += step) {
+        const index = (y * width + x) * 4;
+        const red = pixels[index];
+        const green = pixels[index + 1];
+        const blue = pixels[index + 2];
+        const alpha = pixels[index + 3];
+        if (alpha < 16) {
+          continue;
+        }
+        nonTransparent += 1;
+        colors.add(`${red >> 4}-${green >> 4}-${blue >> 4}`);
+        if (Math.max(red, green, blue) - Math.min(red, green, blue) > 18) {
+          colorful += 1;
+        }
+        const luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+        minLuminance = Math.min(minLuminance, luminance);
+        maxLuminance = Math.max(maxLuminance, luminance);
+      }
+    }
+
     return {
-      left: Math.max(0, rect.left) / innerWidth,
-      top: Math.max(0, rect.top) / innerHeight,
-      right: Math.min(innerWidth, rect.right) / innerWidth,
-      bottom: Math.min(innerHeight, rect.bottom) / innerHeight
+      colorfulRatio: colorful / Math.max(1, nonTransparent),
+      luminanceSpread: maxLuminance - minLuminance,
+      nonTransparent,
+      uniqueColors: colors.size
     };
   });
-  // A WebDriver element snapshot can repaint the element without its GPU
-  // surface. Crop the displayed viewport, accounting for Retina pixel density.
-  const frame = sharp(await page.screenshot());
-  const { width, height } = await frame.metadata();
-  if (!width || !height) throw new Error("Safari returned an empty viewport");
-  const left = Math.ceil(bounds.left * width);
-  const top = Math.ceil(bounds.top * height);
-  const crop = {
-    left, top,
-    width: Math.floor(bounds.right * width) - left,
-    height: Math.floor(bounds.bottom * height) - top
-  };
-  const { data, info } = await frame.extract(crop).toColourspace("srgb").ensureAlpha().raw().toBuffer({ resolveWithObject: true });
-  const pixels = { data, width: info.width, height: info.height };
-  const colors = new Set<string>();
-  let nonTransparent = 0;
-  let colorful = 0;
-  let minLuminance = 255;
-  let maxLuminance = 0;
-  const step = Math.max(1, Math.floor(pixels.width / 160));
-
-  for (let y = 0; y < pixels.height; y += step) {
-    for (let x = 0; x < pixels.width; x += step) {
-      const index = (y * pixels.width + x) * 4;
-      const red = pixels.data[index];
-      const green = pixels.data[index + 1];
-      const blue = pixels.data[index + 2];
-      const alpha = pixels.data[index + 3];
-      if (alpha < 16) {
-        continue;
-      }
-      nonTransparent += 1;
-      colors.add(`${red >> 4}-${green >> 4}-${blue >> 4}`);
-      if (Math.max(red, green, blue) - Math.min(red, green, blue) > 18) {
-        colorful += 1;
-      }
-      const luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
-      minLuminance = Math.min(minLuminance, luminance);
-      maxLuminance = Math.max(maxLuminance, luminance);
-    }
-  }
-
-  return {
-    colorfulRatio: colorful / Math.max(1, nonTransparent),
-    luminanceSpread: maxLuminance - minLuminance,
-    nonTransparent,
-    uniqueColors: colors.size
-  };
 }
 
 test("keeps the first world screen readable on desktop", async ({ page }) => {
@@ -190,32 +186,20 @@ test("keeps key canvas scenes visually nonblank", async ({ page }) => {
     if (scene[0] !== "WorldScene") {
       await openScene(page, scene[0], scene[1]);
     }
-    // Sample Safari's composited frame with the HUD hidden so overlays cannot
-    // make an empty game canvas pass the color checks.
-    await page.evaluate(() => {
-      const style = document.createElement("style");
-      style.id = "capture-game-canvas";
-      style.textContent = ".stage > :not(.game-host), .stage::before, .stage::after {visibility:hidden !important}";
-      document.head.append(style);
+    await expect(page.locator(".game-host canvas")).toBeVisible();
+    await expect.poll(async () => {
+      const stats = await canvasVisualStats(page);
+      return stats && {
+        nonTransparentOk: stats.nonTransparent > 2000,
+        uniqueColorsOk: stats.uniqueColors > 24,
+        luminanceSpreadOk: stats.luminanceSpread > 35,
+        colorfulRatioOk: stats.colorfulRatio > 0.02
+      };
+    }, { message: scene[1], timeout: 10_000 }).toEqual({
+      nonTransparentOk: true,
+      uniqueColorsOk: true,
+      luminanceSpreadOk: true,
+      colorfulRatioOk: true
     });
-    try {
-      await expect.poll(async () => {
-        const stats = await screenshotVisualStats(page);
-        return {
-          nonTransparentOk: stats.nonTransparent > 2000,
-          uniqueColorsOk: stats.uniqueColors > 24,
-          luminanceSpreadOk: stats.luminanceSpread > 35,
-          colorfulRatioOk: stats.colorfulRatio > 0.02,
-          stats
-        };
-      }, { message: scene[1], timeout: 10_000 }).toMatchObject({
-        nonTransparentOk: true,
-        uniqueColorsOk: true,
-        luminanceSpreadOk: true,
-        colorfulRatioOk: true
-      });
-    } finally {
-      await page.evaluate(() => document.getElementById("capture-game-canvas")?.remove());
-    }
   }
 });
